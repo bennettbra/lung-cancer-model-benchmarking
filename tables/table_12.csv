@@ -1,0 +1,96 @@
+Procedure,Outer,Model,Parameters
+Overall selection rule,1,Boosting,depth=1; rate=0.03
+Healthcare-access-only logistic,1,Healthcare-access-only logistic,Not tuned
+Prevalence baseline,1,Prevalence baseline,Not tuned
+Logistic regression,1,Logistic regression,Not tuned
+Ridge,1,Ridge,penalty=0.01
+Lasso,1,Lasso,penalty=1e-04
+Elastic net,1,Elastic net,penalty=1e-04
+LDA,1,LDA,Not tuned
+QDA,1,QDA,Not tuned
+PCA logistic,1,PCA logistic,components=6
+Decision tree,1,Decision tree,cp=0.01; depth=3
+Bagging,1,Bagging,min_n=100
+Random forest,1,Random forest,fraction=0.33; min_n=100
+Boosting,1,Boosting,depth=1; rate=0.03
+Linear SVM,1,Linear SVM,cost=0.01
+Radial SVM,1,Radial SVM,cost=1; sigma_multiplier=0.1
+Polynomial SVM,1,Polynomial SVM,cost=0.1
+Neural network,1,Neural network,units=3; penalty=1
+kNN,1,kNN,neighbors=100
+Overall selection rule,2,Healthcare-access-only logistic,Not tuned
+Healthcare-access-only logistic,2,Healthcare-access-only logistic,Not tuned
+Prevalence baseline,2,Prevalence baseline,Not tuned
+Logistic regression,2,Logistic regression,Not tuned
+Ridge,2,Ridge,penalty=0.01
+Lasso,2,Lasso,penalty=0.01
+Elastic net,2,Elastic net,penalty=0.01
+LDA,2,LDA,Not tuned
+QDA,2,QDA,Not tuned
+PCA logistic,2,PCA logistic,components=6
+Decision tree,2,Decision tree,cp=0.01; depth=3
+Bagging,2,Bagging,min_n=100
+Random forest,2,Random forest,fraction=0.33; min_n=100
+Boosting,2,Boosting,depth=1; rate=0.03
+Linear SVM,2,Linear SVM,cost=1
+Radial SVM,2,Radial SVM,cost=1; sigma_multiplier=0.1
+Polynomial SVM,2,Polynomial SVM,cost=0.1
+Neural network,2,Neural network,units=3; penalty=1
+kNN,2,kNN,neighbors=100
+Overall selection rule,3,Polynomial SVM,cost=0.1
+Healthcare-access-only logistic,3,Healthcare-access-only logistic,Not tuned
+Prevalence baseline,3,Prevalence baseline,Not tuned
+Logistic regression,3,Logistic regression,Not tuned
+Ridge,3,Ridge,penalty=0.01
+Lasso,3,Lasso,penalty=0.01
+Elastic net,3,Elastic net,penalty=0.01
+LDA,3,LDA,Not tuned
+QDA,3,QDA,Not tuned
+PCA logistic,3,PCA logistic,components=6
+Decision tree,3,Decision tree,cp=0.01; depth=3
+Bagging,3,Bagging,min_n=100
+Random forest,3,Random forest,fraction=0.33; min_n=100
+Boosting,3,Boosting,depth=1; rate=0.03
+Linear SVM,3,Linear SVM,cost=1
+Radial SVM,3,Radial SVM,cost=1; sigma_multiplier=0.1
+Polynomial SVM,3,Polynomial SVM,cost=0.1
+Neural network,3,Neural network,units=3; penalty=1
+kNN,3,kNN,neighbors=100
+Overall selection rule,4,Healthcare-access-only logistic,Not tuned
+Healthcare-access-only logistic,4,Healthcare-access-only logistic,Not tuned
+Prevalence baseline,4,Prevalence baseline,Not tuned
+Logistic regression,4,Logistic regression,Not tuned
+Ridge,4,Ridge,penalty=0.01
+Lasso,4,Lasso,penalty=0.01
+Elastic net,4,Elastic net,penalty=0.01
+LDA,4,LDA,Not tuned
+QDA,4,QDA,Not tuned
+PCA logistic,4,PCA logistic,components=6
+Decision tree,4,Decision tree,cp=0.01; depth=3
+Bagging,4,Bagging,min_n=100
+Random forest,4,Random forest,fraction=0.33; min_n=100
+Boosting,4,Boosting,depth=1; rate=0.03
+Linear SVM,4,Linear SVM,cost=1
+Radial SVM,4,Radial SVM,cost=1; sigma_multiplier=0.1
+Polynomial SVM,4,Polynomial SVM,cost=0.1
+Neural network,4,Neural network,units=3; penalty=1
+kNN,4,kNN,neighbors=100
+Overall selection rule,5,Linear SVM,cost=1
+Healthcare-access-only logistic,5,Healthcare-access-only logistic,Not tuned
+Prevalence baseline,5,Prevalence baseline,Not tuned
+Logistic regression,5,Logistic regression,Not tuned
+Ridge,5,Ridge,penalty=0.01
+Lasso,5,Lasso,penalty=0.01
+Elastic net,5,Elastic net,penalty=0.01
+LDA,5,LDA,Not tuned
+QDA,5,QDA,Not tuned
+PCA logistic,5,PCA logistic,components=6
+Decision tree,5,Decision tree,cp=0.01; depth=3
+Bagging,5,Bagging,min_n=100
+Random forest,5,Random forest,fraction=0.33; min_n=100
+Boosting,5,Boosting,depth=1; rate=0.03
+Linear SVM,5,Linear SVM,cost=1
+Radial SVM,5,Radial SVM,cost=1; sigma_multiplier=0.1
+Polynomial SVM,5,Polynomial SVM,cost=0.1
+Neural network,5,Neural network,units=3; penalty=1
+kNN,5,kNN,neighbors=100

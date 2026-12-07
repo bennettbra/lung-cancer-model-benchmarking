@@ -1,0 +1,3031 @@
+---
+title: "Final Paper — All Analysis Code for Questions 1 and 2"
+author: "STOR 320.002 — Group 7"
+date: "December 2, 2026"
+output:
+  html_document:
+    self_contained: true
+    theme: readable
+    toc: true
+    toc_float: true
+    toc_depth: 3
+    code_folding: show
+    mathjax: null
+params:
+  data_file: "lung_cancer_prediction_dataset.csv"
+---
+
+# How to run this file
+
+Keep this Rmd beside **lung_cancer_prediction_dataset.csv**, open the Rmd in RStudio, and click **Knit**. Run the package-installation chunk once first if needed. Every analysis function is included here; no companion R script or previously saved results are required. The notebook fits models from the CSV and creates its tables and figures. It writes new results to **question1_results/** and **question2_results/** in this folder. Keep this package in its own folder so that reruns do not replace another version's results.
+
+This is the full code notebook, with code visible. The separate final-paper Rmd is the shorter presentation version. This notebook contains the analyses supporting the current two questions; the abandoned stage and follow-up-years experiments are not part of those questions.
+
+1. **Question 1:** Can the recorded lung-cancer diagnosis be predicted using the 12 retained inputs, while targeting at least 80% detection on tuning records? How do sampling methods, other predictor sets, and 90%, 95%, and 99% detection targets affect false alarms?
+2. **Question 2:** Among diagnosed records, can individual characteristics improve prediction of the recorded early-detection flag beyond healthcare-access category alone? Here, **Early_Detection = No** is the positive outcome. This is different from Question 1, where **Lung_Cancer_Diagnosis = Yes** is positive.
+
+The business aim is to examine whether the available information could help prioritize further review and understand differences in recorded early detection. The file does not establish future cancer risk, screening eligibility, or what care a person should receive. Earlier exploration informed the questions and model choices, so the results remain exploratory.
+
+**Running time:** the first run is substantial. Q1 has 43 class-model settings, 36 sampling settings, and 26 predictor settings. Q2 has 1,230 inner model fits plus assessment fits. Q1's three longest chunks use ordinary R Markdown caching; Q2 runs its full comparison each time. Exact time depends on the computer and installed packages. Stop and restart safely if needed, but Q2 restarts the comparison rather than resuming a partial run.
+
+**Reproducing the paper:** seeds, data splits, model settings, and selection rules are preserved. Package versions can change results. In particular, the earlier Q1 paper run could not fit nearest neighbors because its package was unavailable. This notebook attempts those models when **kknn** is installed; it does not force that earlier failure. Review any changed model selections and numerical results before replacing paper text. The code records diagnostics and session information for that purpose.
+
+# Question 1: recorded lung-cancer diagnosis
+
+The analysis still includes **43 class-model configurations**, **36 sampling configurations**, **26 predictor configurations**, the data-quality checks, paired uncertainty comparisons, and the **80%, 90%, 95%, and 99% detection targets**. Our retained model is ordinary logistic regression with the original class proportions and **12 inputs**. The main target remains **80%**. The response is a recorded diagnosis, rather than future cancer risk.
+
+The earlier class-model experiment used a 10% review limit. The sampling experiment selected candidates at an 85% tuning target and also evaluated their 80% cutoffs. The predictor experiment selected candidates at 80%. These rules are preserved so that simplifying the code does not change what was compared or which models were selected.
+
+The code now follows the class sequence: **data → recipe → model specification → workflow → fit → predict → summarize**. A few short helpers avoid copying the same operations for every candidate. Exact recall cutoffs, the smoking-exposure proxy, and paired uncertainty intervals are documented project additions. The three longest Q1 fitting chunks use standard R Markdown caching.
+
+| Part of the analysis | Class-note pattern used |
+|---|---|
+| Numerical and categorical data quality | Data Quality Report: `skim_without_charts()`, `mode_stats()`, `kable()` |
+| Data preparation | Preprocessing/Cleaning: `mutate()`, factor conversion, missing-value handling |
+| Logistic regression and sampling | Lesson 13: recipes, workflows, `fit()`, `predict()`, `step_upsample()`, `step_downsample()` |
+| Ridge/lasso, PCA, discriminant analysis | Lessons 10, 12, 14: the same recipe steps and model specifications |
+| Trees, forests, boosting, SVM, neural networks, nearest neighbors | Lessons 15–18: the same model functions and engines |
+| Tables and figures | `group_by()`/`summarise()`, `kable()`, `ggplot()`/`geom_col()` |
+
+## 1. Packages and data
+
+Run the installation chunk once if a required package is missing. Package installation is separate from the model-fitting time.
+
+```{r q1-install-packages-once, eval=FALSE}
+needed <- c("tidyverse", "tidymodels", "themis", "discrim", "glmnet", "MASS",
+            "rpart", "ranger", "xgboost", "kernlab", "nnet", "kknn",
+            "jsonlite", "rmarkdown", "knitr", "skimr")
+install.packages(setdiff(needed, rownames(installed.packages())),
+                 repos = "https://cloud.r-project.org")
+```
+
+```{r q1-setup, message=FALSE}
+library(tidyverse)
+library(tidymodels)
+library(themis)
+library(discrim)
+library(skimr)
+library(knitr)
+
+if (!exists("params")) {
+  params <- list(data_file = "lung_cancer_prediction_dataset.csv", render_paper = FALSE)
+}
+data_path <- params$data_file
+raw <- read_csv(data_path, show_col_types = FALSE)
+lung_raw <- raw
+results_dir <- "question1_results"
+dir.create(results_dir, showWarnings = FALSE)
+RNGkind("Mersenne-Twister", "Inversion", "Rejection")
+
+# Only the long fitting chunks use knitr's standard cache.
+# Changing this notebook, the data, R, or installed packages refreshes the fits.
+notebook_file <- knitr::current_input()
+if (length(notebook_file) == 0 || !nzchar(notebook_file)) {
+  notebook_file <- "Final_Paper_All_Analyses.Rmd"
+}
+knitr::opts_chunk$set(
+  echo = TRUE, message = FALSE, warning = TRUE, cache = FALSE,
+  cache.path = "question1_knit_cache/",
+  cache.extra = list(
+    tools::md5sum(data_path),
+    tools::md5sum(notebook_file),
+    R.version.string, installed.packages()[, c("Package", "Version")]
+  ),
+  fig.width = 10, fig.height = 5, dpi = 150
+)
+
+raw %>%
+  summarise(
+    Records = n(),
+    Diagnoses = sum(Lung_Cancer_Diagnosis == "Yes"),
+    Diagnosis_percent = 100 * mean(Lung_Cancer_Diagnosis == "Yes"),
+    Missing_values = sum(is.na(raw)),
+    Smoking_duration_greater_than_age = sum(Years_of_Smoking > Age)
+  )
+```
+
+<style>
+.main-container { max-width: 1150px; }
+pre { max-height: 700px; overflow: auto; }
+table { display: block; overflow-x: auto; max-width: 100%; }
+</style>
+
+## 2. Full class-model comparison
+
+### Prepare the same data, sample, and five folds
+
+This historical comparison asks which method finds the most diagnoses when only 10% of records can be reviewed. It uses the same 20,000 development records for every method. It is separate from the later 80%-detection analysis. `initial_split()` and `vfold_cv()` follow Lessons 12–18; the saved seeds preserve the original partitions.
+
+```{r q1-class-data-and-folds}
+q1_started <- Sys.time()
+q1_raw <- raw
+q1_predictors <- c(
+  "Age", "Gender", "Smoker", "Cigarettes_per_Day", "Smoking_years_clean",
+  "Passive_Smoker", "Family_History", "Air_Pollution_Exposure",
+  "Occupational_Exposure", "Indoor_Pollution", "Country", "Pack_years_proxy"
+)
+q1_data <- q1_raw |>
+  transmute(
+    Record_ID = ID,
+    Outcome = factor(Lung_Cancer_Diagnosis, levels = c("No", "Yes")),
+    Age,
+    Gender = factor(Gender, levels = c("Female", "Male")),
+    Smoker = factor(Smoker, levels = c("No", "Yes")),
+    Cigarettes_per_Day,
+    Smoking_years_clean = if_else(
+      Years_of_Smoking > Age, NA_real_, as.numeric(Years_of_Smoking)
+    ),
+    Passive_Smoker = factor(Passive_Smoker, levels = c("No", "Yes")),
+    Family_History = factor(Family_History, levels = c("No", "Yes")),
+    Air_Pollution_Exposure = factor(
+      Air_Pollution_Exposure, levels = c("Low", "Medium", "High")
+    ),
+    Occupational_Exposure = factor(Occupational_Exposure, levels = c("No", "Yes")),
+    Indoor_Pollution = factor(Indoor_Pollution, levels = c("No", "Yes")),
+    Country = factor(Country)
+  )
+stopifnot(nrow(q1_data) == 220632L, sum(q1_data$Outcome == "Yes") == 8961L, !anyDuplicated(q1_data$Record_ID))
+set.seed(32021)
+q1_split <- suppressWarnings(initial_split(q1_data, prop = 0.8, strata = Outcome, pool = 0.01))
+q1_development <- training(q1_split)
+stopifnot(nrow(q1_development) == 176504L, sum(q1_development$Outcome == "Yes") == 7168L)
+set.seed(32023)
+q1_development$Tie_key <- runif(nrow(q1_development))
+# Natural-prevalence computational sample shared by every class model.
+set.seed(33001)
+q1_comparison <- bind_rows(
+  q1_development |>
+    filter(Outcome == "No") |>
+    slice_sample(n = 19188),
+  q1_development |>
+    filter(Outcome == "Yes") |>
+    slice_sample(n = 812)
+)
+set.seed(33002)
+q1_folds <- suppressWarnings(vfold_cv(q1_comparison, v = 5, strata = Outcome, pool = 0.01))
+q1_split_counts <- tibble(
+  Partition = c("All records", "Original development", "Common comparison sample", "Reserved test"),
+  N = c(
+    nrow(q1_data), nrow(q1_development), nrow(q1_comparison),
+    nrow(q1_data) - nrow(q1_development)
+  ),
+  Positive = c(
+    sum(q1_data$Outcome == "Yes"), sum(q1_development$Outcome == "Yes"),
+    sum(q1_comparison$Outcome == "Yes"),
+    sum(q1_data$Outcome == "Yes") - sum(q1_development$Outcome == "Yes")
+  )
+) |>
+  mutate(Negative = N - Positive, Positive_percent = 100 * Positive/N)
+q1_split_counts
+```
+
+### List the model settings to compare
+
+There are 43 settings across 18 families and benchmarks. The short `add_config()` helper only stores settings; it does not fit a model. Explicit small loops keep the same grid without copying nearly identical lines. This grid is larger than a single lecture example.
+
+```{r q1-class-model-grid}
+q1_configs <- list()
+add_config <- function(family, params = list(), normalize = TRUE, pca = NA_integer_) {
+  id <- sprintf("Q1_%03d", length(q1_configs) + 1L)
+  q1_configs[[id]] <<- list(Config_ID = id, Family = family, Params = params, Normalize = normalize,
+    PCA = pca)
+}
+add_config("Intercept", normalize = FALSE)
+add_config("Smoking baseline", normalize = FALSE)
+add_config("Logistic")
+for (family in c("Ridge", "Lasso", "Elastic net")) {
+  mixture <- switch(family, Ridge = 0, Lasso = 1, `Elastic net` = 0.5)
+  for (penalty in c(0.1, 0.01, 1e-04)) add_config(family, list(penalty = penalty, mixture = mixture))
+}
+add_config("LDA")
+add_config("QDA")
+for (depth in c(3L, 8L)) for (cp in c(0.01, 1e-04)) {
+  add_config("Decision tree", list(tree_depth = depth, cost_complexity = cp, min_n = 50L),
+    FALSE)
+}
+for (min_n in c(100L, 20L)) add_config("Bagging", list(trees = 300L, min_n = min_n), FALSE)
+for (mtry in c(6L, 12L)) for (min_n in c(100L, 20L)) {
+  add_config("Random forest", list(trees = 300L, mtry = mtry, min_n = min_n), FALSE)
+}
+for (trees in c(100L, 300L)) for (depth in c(2L, 4L)) {
+  add_config("Boosted trees", list(trees = trees, tree_depth = depth, learn_rate = 0.05,
+    min_n = 20L), FALSE)
+}
+for (family in c("Linear SVM", "Polynomial SVM", "RBF SVM")) {
+  for (cost in c(0.1, 1)) add_config(family, list(cost = cost))
+}
+add_config("Neural network", list(hidden_units = 3L, penalty = 0.1, epochs = 300L))
+add_config("Neural network", list(hidden_units = 8L, penalty = 0.01, epochs = 300L))
+for (k in c(25L, 75L, 150L)) add_config("kNN", list(neighbors = k, weight_func = "rectangular"))
+add_config("kNN", list(neighbors = 75L, weight_func = "triangular"))
+for (k in c(10L, 20L, 30L)) add_config("PCA logistic", pca = k)
+q1_registry <- map_dfr(q1_configs, function(z) tibble(
+  Config_ID = z$Config_ID,
+  Family = z$Family,
+  Inputs = if (z$Family == "Intercept") "None" else
+    if (z$Family == "Smoking baseline") "Smoker" else
+      paste(q1_predictors, collapse = "; "),
+  Normalize = z$Normalize,
+  PCA_components = z$PCA,
+  Parameters = as.character(jsonlite::toJSON(z$Params, auto_unbox = TRUE))
+))
+```
+
+### Clean smoking duration inside each training sample
+
+The median is learned from valid smokers in the training part only. We preserve zero smoking duration for nonsmokers and then calculate the exposure proxy. This smoker-specific cleaning is a project adaptation, rather than an unchanged lecture example.
+
+```{r q1-class-smoking-cleaning}
+q1_clean <- function(train_data, new_data) {
+  med <- median(train_data$Smoking_years_clean[train_data$Smoker == "Yes"], na.rm = TRUE)
+  stopifnot(is.finite(med), med > 0)
+  clean_one <- function(d) d |>
+    mutate(Smoking_years_clean = if_else(Smoker == "Yes" & is.na(Smoking_years_clean),
+      med, Smoking_years_clean), Pack_years_proxy = (Cigarettes_per_Day/20) * Smoking_years_clean)
+  train_clean <- clean_one(train_data)
+  new_clean <- clean_one(new_data)
+  stopifnot(!anyNA(train_clean$Smoking_years_clean), !anyNA(new_clean$Smoking_years_clean),
+    all(train_clean$Smoking_years_clean[train_clean$Smoker == "No"] == 0), all(new_clean$Smoking_years_clean[new_clean$Smoker ==
+      "No"] == 0))
+  list(train = train_clean, new = new_clean, median = med, train_imputed = sum(is.na(train_data$Smoking_years_clean)),
+    new_imputed = sum(is.na(new_data$Smoking_years_clean)))
+}
+```
+
+### Specify the models using the class functions
+
+The specifications follow the class pattern: choose a model, choose its engine, and set classification mode where needed. Lessons 12–18 cover the corresponding model families. Applying shrinkage to logistic regression, adding polynomial SVM, and including PCA inside a classification recipe are project adaptations. `switch()` chooses the specification for the current row of the grid. Model settings are unchanged from the completed analysis.
+
+```{r q1-class-model-specifications}
+q1_model_spec <- function(config, p, seed) {
+  z <- config$Params
+  switch(
+    config$Family,
+    Logistic = logistic_reg() |>
+      set_engine("glm"),
+    `Smoking baseline` = logistic_reg() |>
+      set_engine("glm"),
+    `PCA logistic` = logistic_reg() |>
+      set_engine("glm"),
+    Ridge = logistic_reg(penalty = z$penalty, mixture = 0) |>
+      set_engine("glmnet", path_values = c(0.1, 0.01, 1e-04),
+                 control = list(thresh = 1e-08)),
+    Lasso = logistic_reg(penalty = z$penalty, mixture = 1) |>
+      set_engine("glmnet", path_values = c(0.1, 0.01, 1e-04),
+                 control = list(thresh = 1e-08)),
+    `Elastic net` = logistic_reg(penalty = z$penalty, mixture = 0.5) |>
+      set_engine("glmnet", path_values = c(0.1, 0.01, 1e-04),
+                 control = list(thresh = 1e-08)),
+    LDA = discrim_linear() |>
+      set_engine("MASS"),
+    QDA = discrim_quad() |>
+      set_engine("MASS"),
+    `Decision tree` = decision_tree(
+      cost_complexity = z$cost_complexity,
+      tree_depth = z$tree_depth,
+      min_n = z$min_n
+    ) |>
+      set_engine("rpart") |>
+      set_mode("classification"),
+    Bagging = rand_forest(trees = z$trees, mtry = p, min_n = z$min_n) |>
+      set_engine("ranger", seed = seed, num.threads = 2, oob.error = FALSE) |>
+      set_mode("classification"),
+    `Random forest` = rand_forest(
+      trees = z$trees, mtry = min(z$mtry, p), min_n = z$min_n
+    ) |>
+      set_engine("ranger", seed = seed, num.threads = 2, oob.error = FALSE) |>
+      set_mode("classification"),
+    `Boosted trees` = boost_tree(
+      trees = z$trees, tree_depth = z$tree_depth,
+      learn_rate = z$learn_rate, min_n = z$min_n, sample_size = 0.8
+    ) |>
+      set_engine("xgboost", nthread = 2, seed = seed, verbosity = 0) |>
+      set_mode("classification"),
+    `Linear SVM` = svm_linear(cost = z$cost) |>
+      set_engine("kernlab", scaled = FALSE, cache = 256) |>
+      set_mode("classification"),
+    `Polynomial SVM` = svm_poly(cost = z$cost, degree = 2, scale_factor = 1/p) |>
+      set_engine("kernlab", scaled = FALSE, cache = 256) |>
+      set_mode("classification"),
+    `RBF SVM` = svm_rbf(cost = z$cost, rbf_sigma = 1/p) |>
+      set_engine("kernlab", scaled = FALSE, cache = 256) |>
+      set_mode("classification"),
+    `Neural network` = mlp(
+      hidden_units = z$hidden_units, penalty = z$penalty, epochs = z$epochs
+    ) |>
+      set_engine("nnet", trace = FALSE, MaxNWts = 10000) |>
+      set_mode("classification"),
+    kNN = nearest_neighbor(
+      neighbors = z$neighbors, weight_func = z$weight_func, dist_power = 2
+    ) |>
+      set_engine("kknn") |>
+      set_mode("classification"),
+    stop("Unrecognized family: ", config$Family)
+  )
+}
+```
+
+### Fit a recipe and model, then predict
+
+The fitting helper repeats the class sequence: `recipe()` → model specification → `workflow()` → `fit()` → `predict(type="prob")`. It is called once for each model and fold, and again for the selected final fits. The warning/convergence checks are retained because some SVM and neural-network settings had fitting issues; those settings must stay visible and cannot become eligible simply because the code was shortened.
+
+```{r q1-class-fit-and-predict}
+q1_fit_predict <- function(config, train_data, new_data, seed, retain_fit = FALSE) {
+  start <- Sys.time()
+  messages <- character()
+  console <- character()
+  answer <- tryCatch(withCallingHandlers({
+    cleaned <- q1_clean(train_data, new_data)
+    inputs <- if (config$Family == "Smoking baseline")
+      "Smoker" else q1_predictors
+    if (config$Family == "Intercept") {
+      probability <- rep(mean(train_data$Outcome == "Yes"), nrow(new_data))
+      fitted <- list(probability = probability[[1]])
+      p <- 0L
+      convergence <- NA_integer_
+    } else {
+      tr <- select(cleaned$train, Outcome, all_of(inputs))
+      va <- select(cleaned$new, Outcome, all_of(inputs))
+      rec <- recipe(Outcome ~ ., data = tr) |>
+        step_dummy(all_nominal_predictors()) |>
+        step_zv(all_predictors()) |>
+        step_lincomb(all_numeric_predictors())
+      if (config$Normalize)
+        rec <- rec |>
+          step_normalize(all_numeric_predictors())
+      if (!is.na(config$PCA))
+        rec <- rec |>
+          step_pca(all_numeric_predictors(), num_comp = config$PCA)
+      # This training-only preview supplies the post-recipe predictor count for
+      # bagging/kernel scale.
+      prepped <- prep(rec, training = tr)
+      baked_train <- bake(prepped, new_data = NULL)
+      p <- ncol(baked_train) - 1L
+      if (config$Family == "QDA") {
+        within_class_rank <- sapply(levels(tr$Outcome), function(y) {
+          x <- as.matrix(select(baked_train[tr$Outcome == y, ], -Outcome))
+          qr(scale(x, center = TRUE, scale = FALSE))$rank
+        })
+        if (any(within_class_rank < p))
+          stop("QDA within-class covariance is rank deficient: ", paste(within_class_rank,
+          collapse = ","), " versus p=", p)
+      }
+      spec <- q1_model_spec(config, p, seed)
+      wf <- workflow() |>
+        add_recipe(rec) |>
+        add_model(spec)
+      set.seed(seed)
+      console <- capture.output(fitted <- fit(wf, data = tr), type = "output")
+      probability <- as.numeric(predict(fitted, new_data = va, type = "prob")$.pred_Yes)
+      eng <- extract_fit_engine(fitted)
+      convergence <- if (config$Family == "Neural network")
+        eng$convergence else NA_integer_
+      if (inherits(eng, "glm") && !isTRUE(eng$converged))
+        stop("Logistic model did not converge")
+    }
+    stopifnot(length(probability) == nrow(new_data), all(is.finite(probability)), all(probability >=
+      0 & probability <= 1))
+    list(Status = "ok", Probability = probability, Encoded_p = p, Smoker_median = cleaned$median,
+      Train_imputed = cleaned$train_imputed, Assessment_imputed = cleaned$new_imputed,
+      NN_convergence = convergence, Fit = if (retain_fit) fitted else NULL)
+  }, warning = function(w) {
+    messages <<- c(messages, conditionMessage(w))
+    invokeRestart("muffleWarning")
+  }), error = function(e) list(Status = "failed", Error = conditionMessage(e)))
+  answer$Warnings <- unique(messages)
+  answer$Console <- console
+  answer$Calibration_issue <- any(grepl("maximum number of iterations reached|line search fails",
+    console))
+  answer$Elapsed_seconds <- as.numeric(difftime(Sys.time(), start, units = "secs"))
+  answer
+}
+```
+
+### Measure ranking and the 10% review list
+
+The 10% review count is a project-specific measure. We keep equal scores together for AUC and average precision and use the fixed random tie order for the limited review list. Probability errors use the unrounded probabilities. These small scoring helpers avoid repeating the same calculations for every model.
+
+```{r q1-class-scoring-functions}
+q1_auc <- function(y, p) {
+  r <- rank(round(p, 12), ties.method = "average")
+  n1 <- sum(y)
+  n0 <- length(y) - n1
+  (sum(r[y == 1]) - n1 * (n1 + 1)/2)/(n1 * n0)
+}
+q1_ap <- function(y, p) {
+  d <- tibble(y, p = round(p, 12)) |>
+    group_by(p) |>
+    summarise(n = n(), yes = sum(y), .groups = "drop") |>
+    arrange(desc(p))
+  sum((cumsum(d$yes)/cumsum(d$n)) * d$yes/sum(y))
+}
+q1_score <- function(d) {
+  p <- d$Probability
+  y <- d$Truth
+  pc <- pmin(pmax(p, 1e-15), 1 - 1e-15)
+  rank_order <- order(-round(p, 12), d$Tie_key, d$Record_ID)
+  reviewed <- floor(0.1 * nrow(d))
+  cases <- sum(y[head(rank_order, reviewed)])
+  tibble(
+    N = nrow(d),
+    Positive = sum(y),
+    Brier = mean((p - y)^2),
+    Log_loss = -mean(y * log(pc) + (1 - y) * log(1 - pc)),
+    ROC_AUC = q1_auc(y, p),
+    Average_precision = q1_ap(y, p),
+    Reviewed_10 = reviewed,
+    Cases_10 = cases,
+    Noncases_10 = reviewed - cases,
+    Precision_10 = cases/reviewed,
+    Recall_10 = cases/sum(y)
+  )
+}
+q1_calibration <- function(predictions) predictions |>
+  mutate(Bin = cut(Probability, breaks = c(0, 0.01, 0.02, 0.03, 0.04, 0.05, 0.06, 0.075,
+    0.1, 0.125, 0.15, 0.2, 0.3, 0.5, 1), include.lowest = TRUE)) |>
+  group_by(Config_ID, Family, Bin) |>
+  summarise(N = n(), Positive = sum(Truth), Predicted = mean(Probability), Observed = mean(Truth),
+    .groups = "drop")
+```
+
+### Run every setting on the same five folds
+
+Each model learns from four folds and predicts the fifth. The manual loop preserves the same per-fit seeds and diagnostics as the completed analysis. It follows the explicit resampling approach used in Lesson 12; using `fit_resamples()` here would change that execution and diagnostic handling.
+
+```{r q1-class-five-fold-comparison, cache=TRUE, cache.vars="q1_runs"}
+q1_runs <- list()
+for (id in names(q1_configs)) {
+  config <- q1_configs[[id]]
+  for (i in seq_len(nrow(q1_folds))) {
+    key <- paste(id, q1_folds$id[[i]], sep = "_")
+    message("[", format(Sys.time()), "] ", id, " ", config$Family, " ", q1_folds$id[[i]])
+    tr <- analysis(q1_folds$splits[[i]])
+    va <- assessment(q1_folds$splits[[i]])
+    stopifnot(length(intersect(tr$Record_ID, va$Record_ID)) == 0L)
+    run <- q1_fit_predict(config, tr, va, seed = 33100L + 10L * match(id, names(q1_configs)) +
+      i)
+    run$Config_ID <- id
+    run$Family <- config$Family
+    run$Fold <- q1_folds$id[[i]]
+    if (run$Status == "ok") {
+      run$Predictions <- tibble(Config_ID = id, Family = config$Family, Fold = run$Fold,
+        Record_ID = va$Record_ID, Truth = as.integer(va$Outcome == "Yes"), Tie_key = va$Tie_key,
+        Probability = run$Probability)
+      run$Probability <- NULL
+    }
+    q1_runs[[key]] <- run
+    message("  ", run$Status, "; ", round(run$Elapsed_seconds, 1), " seconds", if (run$Status ==
+      "failed")
+      paste0("; ", run$Error) else "")
+  }
+}
+```
+
+### Choose settings using development results only
+
+A setting is eligible only if all five fits completed and no unresolved SVM probability-calibration or neural-network convergence problems were recorded. We choose the highest diagnosis count in the 10% review lists, then average precision, Brier error, and fixed setting order to resolve ties. The reserve outcomes do not choose the model.
+
+```{r q1-class-select-development-winners}
+q1_status <- map_dfr(q1_runs, function(z) tibble(
+  Config_ID = z$Config_ID,
+  Family = z$Family,
+  Fold = z$Fold,
+  Status = z$Status,
+  Error = if (is.null(z$Error)) "" else z$Error,
+  Warnings = paste(z$Warnings, collapse = " | "),
+  Elapsed_seconds = z$Elapsed_seconds,
+  Console = paste(z$Console, collapse = " | "),
+  Calibration_issue = isTRUE(z$Calibration_issue),
+  Encoded_p = if (is.null(z$Encoded_p)) NA_integer_ else z$Encoded_p,
+  Smoker_median = if (is.null(z$Smoker_median)) NA_real_ else z$Smoker_median,
+  NN_convergence = if (is.null(z$NN_convergence)) NA_integer_ else z$NN_convergence
+))
+q1_complete <- q1_status |>
+  group_by(Config_ID) |>
+  summarise(ok = sum(Status == "ok"), .groups = "drop") |>
+  filter(ok == 5L) |>
+  pull(Config_ID)
+q1_oof <- map_dfr(q1_runs, function(z) if (z$Status == "ok" && z$Config_ID %in% q1_complete) z$Predictions else NULL)
+stopifnot(all(count(q1_oof, Config_ID, Record_ID)$n == 1L), all(count(q1_oof, Config_ID)$n ==
+  20000L))
+q1_fold_scores <- q1_oof |>
+  group_by(Config_ID, Family, Fold) |>
+  group_modify(~q1_score(.x)) |>
+  ungroup()
+q1_eligibility <- q1_status |>
+  group_by(Config_ID) |>
+  summarise(Calibration_issue_folds = sum(Calibration_issue), NN_nonconverged_folds = sum(!is.na(NN_convergence) &
+    NN_convergence != 0), Failed_folds = sum(Status != "ok"), .groups = "drop") |>
+  mutate(Selection_eligible = Calibration_issue_folds == 0 & NN_nonconverged_folds == 0 &
+    Failed_folds == 0)
+q1_grid_scores <- q1_fold_scores |>
+  group_by(Config_ID, Family) |>
+  summarise(across(c(Brier, Log_loss, ROC_AUC, Average_precision), ~weighted.mean(.x, N)),
+    Recall_10_fold_sd = sd(Recall_10), N = sum(N), Positive = sum(Positive), Reviewed_10 = sum(Reviewed_10),
+    Cases_10 = sum(Cases_10), Noncases_10 = sum(Noncases_10), .groups = "drop") |>
+  mutate(Precision_10 = Cases_10/Reviewed_10, Recall_10 = Cases_10/Positive) |>
+  left_join(select(q1_registry, Config_ID, Normalize, PCA_components, Parameters), by = "Config_ID") |>
+  left_join(q1_eligibility, by = "Config_ID") |>
+  arrange(desc(Cases_10), desc(Average_precision), Brier, Config_ID)
+q1_family_scores <- q1_grid_scores |>
+  group_by(Family) |>
+  arrange(desc(Selection_eligible), desc(Cases_10), desc(Average_precision), Brier, Config_ID,
+    .by_group = TRUE) |>
+  slice_head(n = 1) |>
+  ungroup() |>
+  arrange(desc(Cases_10), desc(Average_precision), Brier, Config_ID)
+q1_winner <- q1_family_scores |>
+  filter(Selection_eligible) |>
+  slice_head(n = 1)
+q1_nonbaseline <- q1_family_scores |>
+  filter(Selection_eligible, !Family %in% c("Intercept", "Smoking baseline")) |>
+  slice_head(n = 1)
+q1_test_ids <- unique(c(q1_winner$Config_ID, q1_nonbaseline$Config_ID, "Q1_001", "Q1_002"))
+q1_selection_policy <- "complete folds; no unresolved probability-calibration or nnet convergence failures"
+q1_selection <- list(Winner = q1_winner, Best_nonbaseline = q1_nonbaseline, Test_configs = q1_test_ids,
+  Eligibility = q1_selection_policy, Rule = "Among eligible configurations, maximize cross-validated cases captured at 10% review capacity; break ties by AP, then Brier, then configuration order.",
+  Comparison_sample_n = nrow(q1_comparison), Reserved_evaluated = FALSE)
+q1_family_oof <- semi_join(q1_oof, select(q1_family_scores, Config_ID), by = "Config_ID")
+q1_family_scores
+```
+
+### Evaluate the selected rules on the historical reserve
+
+The selected configurations are fixed in `q1_selection` before this chunk. Each selected model is fitted to the same 20,000-record development sample and evaluated on the original reserve. Repeating this calculation does not turn historically examined records into new independent evidence.
+
+```{r q1-class-evaluate-selected-rules}
+# Apply the selected rules without changing the selection using reserve results.  These
+# reserve records were examined historically; this is a reproduction.
+q1_test <- testing(q1_split)
+stopifnot(nrow(q1_test) == 44128L, sum(q1_test$Outcome == "Yes") == 1793L, length(intersect(q1_test$Record_ID,
+  q1_comparison$Record_ID)) == 0L)
+set.seed(33003)
+q1_test$Tie_key <- runif(nrow(q1_test))
+test_runs <- map(q1_selection$Test_configs, function(id) {
+  z <- q1_fit_predict(q1_configs[[id]], q1_comparison, q1_test, seed = 33900L + match(id,
+    names(q1_configs)), retain_fit = TRUE)
+  if (z$Status != "ok")
+    stop("Locked final model failed: ", id, "; ", z$Error)
+  if (isTRUE(z$Calibration_issue) || (!is.na(z$NN_convergence) && z$NN_convergence != 0))
+    stop("Locked final fit has unresolved calibration/convergence diagnostics; do not score or choose a replacement from test performance.")
+  z$Config_ID <- id
+  z$Family <- q1_configs[[id]]$Family
+  z$Predictions <- tibble(Config_ID = id, Family = z$Family, Record_ID = q1_test$Record_ID,
+    Truth = as.integer(q1_test$Outcome == "Yes"), Tie_key = q1_test$Tie_key, Probability = z$Probability)
+  z$Probability <- NULL
+  z
+})
+q1_test_predictions <- map_dfr(test_runs, "Predictions")
+```
+
+### Summarize reserve performance and fitted coefficients
+
+The code below calculates the same probability/ranking measures, review-list counts, binomial intervals, and nonzero coefficients from the new predictions. It does not paste in old results.
+
+```{r q1-class-test-metrics-and-coefficients}
+q1_final_coefficients <- map_dfr(test_runs, function(z) {
+  if (z$Family == "Intercept") {
+    coefficient <- c(`(Intercept)` = qlogis(z$Fit$probability))
+    scale_label <- "Intercept only"
+  } else {
+    engine <- extract_fit_engine(z$Fit)
+    if (z$Family %in% c("Ridge", "Lasso", "Elastic net")) {
+      cm <- as.matrix(coef(engine, s = q1_configs[[z$Config_ID]]$Params$penalty))
+      coefficient <- cm[, 1]
+      names(coefficient) <- rownames(cm)
+    } else if (inherits(engine, "glm"))
+      coefficient <- coef(engine) else return(tibble())
+    scale_label <- if (q1_configs[[z$Config_ID]]$Normalize)
+      "Training-recipe standardized predictors" else "Unstandardized encoded predictors"
+  }
+  tibble(Config_ID = z$Config_ID, Family = z$Family, Term = names(coefficient), Estimate = as.numeric(coefficient),
+    Nonzero = abs(coefficient) > 1e-10, Scale = scale_label)
+})
+q1_nonzero_predictors <- q1_final_coefficients |>
+  filter(Term != "(Intercept)") |>
+  group_by(Config_ID, Family) |>
+  summarise(Encoded_predictors = n(), Nonzero_predictors = sum(Nonzero), Retained_terms = paste(Term[Nonzero],
+    collapse = "; "), .groups = "drop")
+q1_test_scores <- q1_test_predictions |>
+  group_by(Config_ID, Family) |>
+  group_modify(~q1_score(.x)) |>
+  ungroup()
+q1_test_scores <- q1_test_scores |>
+  rowwise() |>
+  mutate(Precision_lower = binom.test(Cases_10, Reviewed_10)$conf.int[1], Precision_upper = binom.test(Cases_10,
+    Reviewed_10)$conf.int[2], Recall_lower = binom.test(Cases_10, Positive)$conf.int[1],
+    Recall_upper = binom.test(Cases_10, Positive)$conf.int[2]) |>
+  ungroup()
+```
+
+### Keep the results for the tables and figures
+
+The object `class_results` contains the analytical fields used by the later tables and figures. These files are outputs from this run; nothing is loaded from an old model cache.
+
+```{r q1-class-save-results}
+class_results <- list(
+  Split_counts = q1_split_counts,
+  Model_registry = q1_registry,
+  Fit_status = q1_status,
+  Grid_scores = q1_grid_scores,
+  Family_scores = q1_family_scores,
+  Fold_scores = q1_fold_scores,
+  Selection = q1_selection,
+  Calibration = q1_calibration(q1_family_oof),
+  Family_OOF = q1_family_oof,
+  Reserved_evaluated = TRUE,
+  Elapsed_seconds = as.numeric(difftime(Sys.time(), q1_started, units = "secs")),
+  Test_scores = q1_test_scores,
+  Test_calibration = q1_calibration(q1_test_predictions),
+  Test_predictions = q1_test_predictions,
+  Final_coefficients = q1_final_coefficients,
+  Nonzero_predictors = q1_nonzero_predictors,
+  Test_fit_status = map_dfr(test_runs, function(z) tibble(
+    Config_ID = z$Config_ID,
+    Family = z$Family,
+    Elapsed_seconds = z$Elapsed_seconds,
+    Warnings = paste(z$Warnings, collapse = " | "),
+    Console = paste(z$Console, collapse = " | "),
+    Calibration_issue = z$Calibration_issue,
+    Encoded_p = z$Encoded_p,
+    Smoker_median = z$Smoker_median,
+    NN_convergence = z$NN_convergence
+  ))
+)
+
+write_csv(q1_grid_scores, file.path(results_dir, "class_grid_scores.csv"))
+write_csv(q1_family_scores, file.path(results_dir, "class_family_scores.csv"))
+write_csv(q1_test_scores, file.path(results_dir, "class_test_scores.csv"))
+saveRDS(class_results, file.path(results_dir, "class_results.rds"))
+q1_test_scores
+```
+
+
+
+## 3. Does changing the training class balance help?
+
+This comparison follows Lesson 13's logistic-regression workflows and its upsampling/downsampling recipes. The forest and boosting specifications use the same pattern as Lesson 15. We keep the earlier model settings and random seeds so that this simpler code reproduces the same comparisons.
+
+### 3.1 Create the fitting, tuning, and validation groups
+
+We first keep the project's original 80% development sample. Within it, 60% of records fit the models, 20% choose score cutoffs, and 20% check the chosen rules. The predictor comparison later uses these same groups. The `Tie_key` gives the smoking-priority benchmark a reproducible, outcome-independent way to order people with the same smoking status.
+
+```{r q1-q1-shared-split}
+q1_data <- raw |>
+  transmute(
+    Record_ID = ID,
+    Outcome = factor(Lung_Cancer_Diagnosis, levels = c("No", "Yes")),
+    Age, Gender = factor(Gender),
+    Smoker = factor(Smoker, levels = c("No", "Yes")), Cigarettes_per_Day,
+    Smoking_years_clean = if_else(Years_of_Smoking > Age, NA_real_, as.numeric(Years_of_Smoking)),
+    Passive_Smoker = factor(Passive_Smoker), Family_History = factor(Family_History),
+    Air_Pollution_Exposure = factor(Air_Pollution_Exposure),
+    Occupational_Exposure = factor(Occupational_Exposure),
+    Indoor_Pollution = factor(Indoor_Pollution), Country = factor(Country),
+    Healthcare_Access = factor(Healthcare_Access),
+    Developed_or_Developing = factor(Developed_or_Developing)
+  )
+
+set.seed(32021)
+q1_original_split <- initial_split(q1_data, prop = .80, strata = Outcome, pool = .01)
+q1_development <- training(q1_original_split)
+set.seed(6120101)
+q1_fit_split <- initial_split(q1_development, prop = .60, strata = Outcome, pool = .01)
+q1_fit <- training(q1_fit_split)
+set.seed(6120102)
+q1_tune_split <- initial_split(testing(q1_fit_split), prop = .50, strata = Outcome, pool = .01)
+q1_tune <- training(q1_tune_split)
+q1_validation <- testing(q1_tune_split)
+set.seed(6120103)
+q1_ties <- tibble(Record_ID = q1_development$Record_ID, Tie_key = runif(nrow(q1_development)))
+q1_fit <- left_join(q1_fit, q1_ties, by = "Record_ID")
+q1_tune <- left_join(q1_tune, q1_ties, by = "Record_ID")
+q1_validation <- left_join(q1_validation, q1_ties, by = "Record_ID")
+q1_membership <- bind_rows(
+  transmute(q1_fit, Record_ID, Partition = "Fit"),
+  transmute(q1_tune, Record_ID, Partition = "Tune"),
+  tibble(Record_ID = setdiff(q1_development$Record_ID, c(q1_fit$Record_ID, q1_tune$Record_ID)),
+         Partition = "Validation")
+)
+stopifnot(!anyDuplicated(q1_membership$Record_ID), nrow(q1_fit) == 105901,
+          nrow(q1_tune) == 35301, nrow(q1_validation) == 35302)
+```
+
+### 3.2 Clean smoking duration using only the fitting group
+
+The data-cleaning idea follows the preprocessing notes. We use the median among smokers for impossible smoking durations and then calculate the smoking-exposure proxy. Using a smoker-specific median and this proxy are project additions. They keep nonsmokers' recorded zero durations unchanged.
+
+```{r q1-q1-shared-cleaning}
+q1_smoking_median <- median(q1_fit$Smoking_years_clean[q1_fit$Smoker == "Yes"], na.rm = TRUE)
+q1_clean_smoking <- function(data) {
+  data |>
+    mutate(Smoking_years_clean = replace_na(Smoking_years_clean, q1_smoking_median),
+           Pack_years_proxy = Cigarettes_per_Day / 20 * Smoking_years_clean)
+}
+q1_fit_clean <- q1_clean_smoking(q1_fit)
+sampling_inputs <- c("Age", "Gender", "Smoker", "Cigarettes_per_Day", "Smoking_years_clean",
+  "Passive_Smoker", "Family_History", "Air_Pollution_Exposure", "Occupational_Exposure",
+  "Indoor_Pollution", "Country", "Pack_years_proxy")
+```
+
+### 3.3 List the model settings
+
+The small loops below avoid repeating almost identical fitting code 36 times. They cover three benchmarks and four model families under the original class balance, upsampling, downsampling, and class weights. Class weights change how strongly diagnosed records influence fitting; they do not duplicate records. We do not use forest class weights because they have a different meaning for probability forests.
+
+```{r q1-sampling-settings}
+sampling_configs <- list()
+sampling_add <- function(family, strategy = "Natural", penalty = NA_real_,
+                         min_n = NA_integer_, mtry = NA_integer_, depth = NA_integer_) {
+  id <- sprintf("R%03d", length(sampling_configs) + 1L)
+  sampling_configs[[id]] <<- list(ID = id, Family = family, Strategy = strategy,
+    Penalty = penalty, Min_n = min_n, Mtry = mtry, Depth = depth)
+}
+sampling_add("Smoking only")
+sampling_add("Smoking priority + random ties")
+sampling_add("Random priority")
+for (strategy in c("Natural", "Upsample 1:1", "Downsample 1:1", "Downsample 4:1", "Class weights")) {
+  sampling_add("Logistic", strategy)
+  for (penalty in c(.001, .01)) sampling_add("Lasso", strategy, penalty = penalty)
+  if (strategy != "Class weights") {
+    sampling_add("Random forest", strategy, min_n = 200L, mtry = 6L)
+    sampling_add("Random forest", strategy, min_n = 500L, mtry = 12L)
+  }
+  for (depth in c(1L, 3L)) sampling_add("Boosted trees", strategy, depth = depth)
+}
+sampling_registry <- bind_rows(sampling_configs)
+```
+
+### 3.4 Fit and predict with the class workflow pattern
+
+For each candidate, the code builds a recipe, chooses a model specification, combines them in a workflow, and calls `fit()`. Resampling happens inside the recipe only when fitting. The warning check keeps fitting problems visible in the results. `Prior_corrected` is an extra diagnostic that adjusts for changed class proportions; it is not used to choose our main cutoff and does not establish clinical calibration.
+
+```{r q1-sampling-workflows}
+sampling_fit_model <- function(cfg) {
+  started <- Sys.time()
+  warnings <- character()
+  ans <- tryCatch(withCallingHandlers({
+    prev <- mean(q1_fit$Outcome == "Yes")
+    ratio <- sum(q1_fit$Outcome == "No") / sum(q1_fit$Outcome == "Yes")
+    benchmarks <- c("Smoking only", "Smoking priority + random ties", "Random priority")
+
+    if (cfg$Family %in% benchmarks) {
+      rates <- tapply(as.numeric(q1_fit$Outcome == "Yes"), q1_fit$Smoker, mean)
+      model <- list(rates = rates, prevalence = prev)
+      tr_n <- nrow(q1_fit)
+      tr_pos <- sum(q1_fit$Outcome == "Yes")
+      modeled_prev <- prev
+    } else {
+      tr <- select(q1_fit_clean, Outcome, all_of(sampling_inputs))
+      weighted <- cfg$Strategy == "Class weights" && cfg$Family %in% c("Logistic", "Lasso")
+      if (weighted) {
+        tr$CaseWeight <- hardhat::importance_weights(if_else(tr$Outcome == "Yes", ratio, 1))
+      }
+
+      rec <- recipe(Outcome ~ ., data = tr) |>
+        step_dummy(all_nominal_predictors()) |>
+        step_zv(all_predictors()) |>
+        step_lincomb(all_numeric_predictors())
+      if (cfg$Family %in% c("Logistic", "Lasso")) {
+        rec <- rec |> step_normalize(all_numeric_predictors())
+      }
+      if (cfg$Strategy == "Upsample 1:1") {
+        rec <- rec |> step_upsample(Outcome, over_ratio = 1, skip = TRUE, seed = 6120110)
+      }
+      if (cfg$Strategy == "Downsample 1:1") {
+        rec <- rec |> step_downsample(Outcome, under_ratio = 1, skip = TRUE, seed = 6120110)
+      }
+      if (cfg$Strategy == "Downsample 4:1") {
+        rec <- rec |> step_downsample(Outcome, under_ratio = 4, skip = TRUE, seed = 6120110)
+      }
+
+      spec <- switch(cfg$Family,
+        Logistic = logistic_reg() |> set_engine("glm"),
+        Lasso = logistic_reg(penalty = cfg$Penalty, mixture = 1) |>
+          set_engine("glmnet", path_values = c(.1, .01, .001, .0001)),
+        `Random forest` = rand_forest(trees = 200, mtry = cfg$Mtry, min_n = cfg$Min_n) |>
+          set_engine("ranger", num.threads = 2, seed = 6120111, oob.error = FALSE) |>
+          set_mode("classification"),
+        `Boosted trees` = boost_tree(trees = 250, tree_depth = cfg$Depth,
+                                    learn_rate = .03, min_n = 50, sample_size = .8) |>
+          set_engine("xgboost", nthread = 2, seed = 6120111, verbosity = 0,
+                     scale_pos_weight = if (cfg$Strategy == "Class weights") ratio else 1) |>
+          set_mode("classification")
+      )
+      wf <- workflow() |> add_recipe(rec) |> add_model(spec)
+      if (weighted) wf <- wf |> add_case_weights(CaseWeight)
+      set.seed(6120111)
+      model <- fit(wf, data = tr)
+      engine <- extract_fit_engine(model)
+      if (inherits(engine, "glm") && !isTRUE(engine$converged)) {
+        stop("Logistic fit did not converge")
+      }
+      # Count what the fitted model received, including any sampled duplicates.
+      sampled <- extract_mold(model)$outcomes
+      tr_n <- nrow(sampled)
+      tr_pos <- sum(sampled$Outcome == "Yes")
+      modeled_prev <- if (cfg$Strategy == "Class weights") .5 else tr_pos / tr_n
+    }
+    list(Status = "ok", Model = model, Median = q1_smoking_median,
+         Train_n = tr_n, Train_positive = tr_pos,
+         Natural_prevalence = prev, Modeled_prevalence = modeled_prev)
+  }, warning = function(w) {
+    warnings <<- c(warnings, conditionMessage(w))
+    invokeRestart("muffleWarning")
+  }), error = function(e) list(Status = "failed", Error = conditionMessage(e)))
+  ans$Config <- cfg
+  ans$Warnings <- unique(warnings)
+  ans$Seconds <- as.numeric(difftime(Sys.time(), started, units = "secs"))
+  ans
+}
+
+sampling_predict <- function(fitted, nd) {
+  cfg <- fitted$Config
+  benchmarks <- c("Smoking only", "Smoking priority + random ties", "Random priority")
+  if (cfg$Family %in% benchmarks) {
+    raw_p <- as.numeric(fitted$Model$rates[as.character(nd$Smoker)])
+    score <- if (cfg$Family == "Smoking only") raw_p else if (cfg$Family == "Smoking priority + random ties") {
+      as.numeric(nd$Smoker == "Yes") + nd$Tie_key
+    } else nd$Tie_key
+    if (cfg$Family == "Random priority") raw_p <- rep(fitted$Model$prevalence, nrow(nd))
+    corrected <- raw_p
+  } else {
+    nd <- nd |>
+      mutate(Smoking_years_clean = replace_na(Smoking_years_clean, fitted$Median),
+             Pack_years_proxy = Cigarettes_per_Day / 20 * Smoking_years_clean)
+    raw_p <- predict(fitted$Model, new_data = nd, type = "prob")$.pred_Yes
+    # This approximate prior-odds correction is a diagnostic, not clinical calibration.
+    corrected <- plogis(qlogis(pmin(pmax(raw_p, 1e-12), 1 - 1e-12)) +
+                         qlogis(fitted$Natural_prevalence) - qlogis(fitted$Modeled_prevalence))
+    score <- raw_p
+  }
+  stopifnot(length(score) == nrow(nd), all(is.finite(score)))
+  tibble(ID = cfg$ID, Family = cfg$Family, Strategy = cfg$Strategy,
+         Record_ID = nd$Record_ID, Truth = as.integer(nd$Outcome == "Yes"),
+         Score = round(score, 12), Raw_probability = raw_p,
+         Prior_corrected = corrected, Tie_key = nd$Tie_key)
+}
+```
+
+### 3.5 Compare diagnoses found and false alarms
+
+These short helpers count the four possible outcomes and choose the lowest score needed to reach a tuning detection target. AUC measures ranking; average precision also accounts for how many diagnoses occur near the top of the ranking. The prior analysis rounded ranking scores to 12 decimal places, so we retain that convention. The raw probabilities remain unrounded for probability-error calculations.
+
+```{r q1-sampling-scoring}
+sampling_measure <- function(y, flag) {
+  tp <- sum(y == 1 & flag)
+  fp <- sum(y == 0 & flag)
+  positives <- sum(y == 1)
+  negatives <- sum(y == 0)
+  tibble(N = length(y), Positive = positives, Flagged = sum(flag),
+         TP = tp, FP = fp, FN = positives - tp, TN = negatives - fp,
+         Recall = tp / positives,
+         Precision = if (sum(flag)) tp / sum(flag) else NA_real_,
+         FPR = fp / negatives, Flag_rate = mean(flag))
+}
+
+sampling_cutoff <- function(y, score, target) {
+  positive_scores <- sort(score[y == 1], decreasing = TRUE)
+  positive_scores[[ceiling(target * length(positive_scores))]]
+}
+
+sampling_auc <- function(y, p) {
+  ranks <- rank(round(p, 12))
+  positives <- sum(y)
+  negatives <- length(y) - positives
+  (sum(ranks[y == 1]) - positives * (positives + 1) / 2) / (positives * negatives)
+}
+
+sampling_ap <- function(y, p) {
+  score_groups <- tibble(y, p = round(p, 12)) |>
+    group_by(p) |> summarise(n = n(), pos = sum(y), .groups = "drop") |> arrange(desc(p))
+  sum(cumsum(score_groups$pos) / cumsum(score_groups$n) * score_groups$pos / sum(y))
+}
+
+sampling_score_targets <- function(pred) {
+  bind_rows(lapply(c(.8, .85), function(target) {
+    threshold <- sampling_cutoff(pred$Truth, pred$Score, target)
+    bind_cols(tibble(Target = target, Threshold = threshold),
+              sampling_measure(pred$Truth, pred$Score >= threshold))
+  }))
+}
+```
+
+### 3.6 Run all 36 fits and choose rules using the tuning group
+
+The historical sampling experiment selected models at an 85% tuning target, with 80% cutoffs saved as well. We preserve that choice instead of changing it after seeing validation results. Within each sampling strategy, fewer tuning false alarms wins, followed by higher AUC and then configuration order to break ties. Fitted models stay in memory until validation; we do not fit them again after selecting cutoffs.
+
+```{r q1-sampling-fit-and-select, cache=TRUE, cache.vars="sampling_results"}
+sampling_fits <- list()
+sampling_predictions <- list()
+sampling_status <- list()
+for (id in names(sampling_configs)) {
+  message(id, ": ", sampling_configs[[id]]$Family, " / ", sampling_configs[[id]]$Strategy)
+  fitted_model <- sampling_fit_model(sampling_configs[[id]])
+  sampling_status[[id]] <- tibble(
+    ID = id, Status = fitted_model$Status, Seconds = fitted_model$Seconds,
+    Error = if (is.null(fitted_model$Error)) "" else fitted_model$Error,
+    Warnings = paste(fitted_model$Warnings, collapse = " | "),
+    Train_n = if (is.null(fitted_model$Train_n)) NA_integer_ else fitted_model$Train_n,
+    Train_positive = if (is.null(fitted_model$Train_positive)) NA_integer_ else fitted_model$Train_positive
+  )
+  if (fitted_model$Status == "ok") {
+    sampling_fits[[id]] <- fitted_model
+    sampling_predictions[[id]] <- sampling_predict(fitted_model, q1_tune)
+  }
+}
+sampling_predictions <- bind_rows(sampling_predictions)
+sampling_status <- bind_rows(sampling_status) |>
+  mutate(Error = na_if(Error, ""), Warnings = na_if(Warnings, ""))
+sampling_tuning <- sampling_predictions |>
+  group_by(ID, Family, Strategy) |> group_modify(~sampling_score_targets(.x)) |> ungroup()
+sampling_ranking <- sampling_predictions |>
+  group_by(ID) |>
+  summarise(AUC = sampling_auc(Truth, Score), AP = sampling_ap(Truth, Score),
+    Raw_Brier = mean((Raw_probability - Truth)^2),
+    Corrected_Brier = mean((Prior_corrected - Truth)^2), .groups = "drop")
+sampling_tuning <- left_join(sampling_tuning, sampling_ranking, by = "ID")
+sampling_benchmark_names <- c("Smoking only", "Smoking priority + random ties", "Random priority")
+sampling_chosen <- sampling_tuning |>
+  filter(Target == .85, !Family %in% sampling_benchmark_names) |>
+  group_by(Strategy) |> arrange(FP, desc(AUC), ID, .by_group = TRUE) |>
+  slice_head(n = 1) |> ungroup()
+sampling_benchmarks <- sampling_tuning |>
+  filter(Target == .85, Family %in% sampling_benchmark_names)
+sampling_overall <- bind_rows(sampling_chosen, sampling_benchmarks) |>
+  arrange(FP, desc(AUC), ID) |> slice_head(n = 1)
+sampling_locked_ids <- unique(c("R004", "R011", sampling_chosen$ID, sampling_benchmarks$ID))
+sampling_policies <- sampling_tuning |>
+  filter(ID %in% sampling_locked_ids) |> select(ID, Family, Strategy, Target, Threshold)
+sampling_lock <- list(Selected = sampling_chosen, Overall = sampling_overall, Policies = sampling_policies)
+
+# Selection is complete. Apply these same fitted models and fixed cutoffs to validation.
+sampling_validation_predictions <- bind_rows(lapply(sampling_locked_ids, function(id) {
+  sampling_predict(sampling_fits[[id]], q1_validation)
+}))
+sampling_validation <- bind_rows(lapply(seq_len(nrow(sampling_policies)), function(i) {
+  policy <- sampling_policies[i, ]
+  predictions <- filter(sampling_validation_predictions, ID == policy$ID)
+  bind_cols(policy, sampling_measure(predictions$Truth, predictions$Score >= policy$Threshold))
+})) |>
+  rowwise() |>
+  mutate(Recall_lower = binom.test(TP, Positive)$conf.int[1],
+         Recall_upper = binom.test(TP, Positive)$conf.int[2]) |> ungroup()
+sampling_default_cutoff <- sampling_validation_predictions |>
+  group_by(ID, Family, Strategy) |>
+  group_modify(~sampling_measure(.x$Truth, .x$Raw_probability >= .5)) |> ungroup()
+sampling_counts <- bind_rows(
+  tibble(Partition = "Fit", N = nrow(q1_fit), Positive = sum(q1_fit$Outcome == "Yes")),
+  tibble(Partition = "Tune", N = nrow(q1_tune), Positive = sum(q1_tune$Outcome == "Yes")),
+  tibble(Partition = "Validation", N = nrow(q1_validation), Positive = sum(q1_validation$Outcome == "Yes"))
+)
+sampling_results <- list(
+  Registry = sampling_registry, Status = sampling_status, Tuning = sampling_tuning,
+  Tuning_predictions = sampling_predictions, Membership = q1_membership,
+  Lock = sampling_lock, Validation = sampling_validation,
+  Predictions = sampling_validation_predictions, Default_cutoff = sampling_default_cutoff,
+  Counts = sampling_counts, Train_prevalence = mean(q1_fit$Outcome == "Yes")
+)
+# Only predictions and summary tables are needed after this point.
+rm(sampling_fits, fitted_model)
+```
+
+
+## 4. Would different predictors reduce false alarms?
+
+We compare 26 predictor choices using the same fitting, tuning, and validation records as the sampling analysis. All models in this section use the original class balance. The full 12-input model is our reference; the other choices remove variables, add context, allow relationships to differ between groups, or allow curved relationships.
+
+The logistic models use the `recipe()`, `logistic_reg()`, `workflow()`, `fit()`, and `predict()` sequence from Lesson 13. Ridge uses Lesson 12's `glmnet` engine and `mixture = 0`, adapted here to a yes/no outcome. Smoking-specific imputation, interactions, curved terms, and choosing a cutoff to meet a recall target are project extensions. These choices preserve the earlier analysis so that its results can be reproduced.
+
+### Predictor choices
+
+Each entry below gives the variables and model settings for one comparison. The two smoking benchmarks help show how much the larger models add beyond smoking status alone. The random tie breaker is a comparison rule, not a medical predictor.
+
+```{r q1-predictor-candidates}
+predictor_full <- c(
+  "Age", "Gender", "Smoker", "Cigarettes_per_Day", "Smoking_years_clean",
+  "Passive_Smoker", "Family_History", "Air_Pollution_Exposure",
+  "Occupational_Exposure", "Indoor_Pollution", "Country", "Pack_years_proxy"
+)
+predictor_smoking <- c(
+  "Smoker", "Cigarettes_per_Day", "Smoking_years_clean", "Pack_years_proxy"
+)
+
+# A small helper keeps the repeated specifications readable.
+predictor_candidate <- function(label, fields = predictor_full, group = "Subset",
+                                model = "Logistic", interaction = "none",
+                                spline = FALSE, penalty = NA_real_) {
+  list(Label = label, Fields = fields, Group = group, Model = model,
+       Interaction = interaction, Spline = spline, Penalty = penalty)
+}
+
+predictor_configs <- list(
+  predictor_candidate("Current 12-input model", group = "Reference"),
+  predictor_candidate("Smoking only; keep score ties", "Smoker",
+                      group = "Benchmark", model = "Smoking"),
+  predictor_candidate("Smoking priority plus random ties", "Smoker",
+                      group = "Benchmark", model = "Priority"),
+  predictor_candidate("Age, gender and smoking history",
+                      c("Age", "Gender", predictor_smoking)),
+  predictor_candidate("Current model without country",
+                      setdiff(predictor_full, "Country")),
+  predictor_candidate("Smoking and country", c("Smoker", "Country"),
+                      group = "Context"),
+  predictor_candidate("Smoking and healthcare access",
+                      c("Smoker", "Healthcare_Access"), group = "Context"),
+  predictor_candidate("Smoking and development group",
+                      c("Smoker", "Developed_or_Developing"), group = "Context"),
+  predictor_candidate("Smoking, age, gender and family history",
+                      c("Smoker", "Age", "Gender", "Family_History")),
+  predictor_candidate("Smoking, family history and exposures",
+                      c("Smoker", "Family_History", "Passive_Smoker",
+                        "Air_Pollution_Exposure", "Occupational_Exposure", "Indoor_Pollution")),
+  predictor_candidate("Smoking history and country",
+                      c(predictor_smoking, "Country"), group = "Context"),
+  predictor_candidate("Current model without gender",
+                      setdiff(predictor_full, "Gender")),
+  predictor_candidate("Current model without smoking dose measures",
+                      setdiff(predictor_full, c("Cigarettes_per_Day",
+                                               "Smoking_years_clean", "Pack_years_proxy"))),
+  predictor_candidate("Smoking proxy instead of separate dose and duration",
+                      setdiff(predictor_full, c("Cigarettes_per_Day", "Smoking_years_clean"))),
+  predictor_candidate("Access and development instead of country",
+                      c(setdiff(predictor_full, "Country"), "Healthcare_Access",
+                        "Developed_or_Developing"), group = "Context"),
+  predictor_candidate("Smoking-by-country relationship", c("Smoker", "Country"),
+                      group = "Interaction", interaction = "country"),
+  predictor_candidate("Current model plus smoking-by-country relationship",
+                      group = "Interaction", interaction = "country"),
+  predictor_candidate("Current model plus smoking-related interactions",
+                      group = "Interaction", interaction = "clinical"),
+  predictor_candidate("Curved age, cigarette and duration relationships",
+                      group = "Nonlinear", spline = TRUE),
+  predictor_candidate("Remove the entire smoking block",
+                      setdiff(predictor_full, predictor_smoking), group = "Ablation"),
+  predictor_candidate("Ridge current model; penalty 0.001",
+                      group = "Ridge", model = "Ridge", penalty = .001),
+  predictor_candidate("Ridge current model; penalty 0.01",
+                      group = "Ridge", model = "Ridge", penalty = .01),
+  predictor_candidate("Ridge smoking-by-country; penalty 0.001",
+                      group = "Ridge", model = "Ridge", interaction = "country", penalty = .001),
+  predictor_candidate("Ridge smoking-by-country; penalty 0.01",
+                      group = "Ridge", model = "Ridge", interaction = "country", penalty = .01),
+  predictor_candidate("Ridge curved relationships; penalty 0.001",
+                      group = "Ridge", model = "Ridge", spline = TRUE, penalty = .001),
+  predictor_candidate("Ridge curved relationships; penalty 0.01",
+                      group = "Ridge", model = "Ridge", spline = TRUE, penalty = .01)
+)
+for (i in seq_along(predictor_configs)) {
+  predictor_configs[[i]]$ID <- sprintf("P%02d", i)
+}
+predictor_registry <- map_dfr(predictor_configs, function(x) {
+  tibble(ID = x$ID, Label = x$Label, Group = x$Group, Model = x$Model,
+         Inputs = paste(x$Fields, collapse = "; "), Input_count = length(x$Fields),
+         Interaction = x$Interaction, Spline = x$Spline, Penalty = x$Penalty)
+})
+```
+
+### Prepare the variables using only fitting records
+
+Smoking durations greater than a person's age were set to missing in the shared preparation section. We replace those values with the median among smokers in the fitting records. The smoking proxy combines cigarettes per day and years smoked. For the curved models, the fitting records also determine the curve settings; the same settings are then applied to the other records.
+
+```{r q1-predictor-preparation}
+predictor_median <- median(
+  q1_fit$Smoking_years_clean[q1_fit$Smoker == "Yes"], na.rm = TRUE
+)
+predictor_clean <- function(data) {
+  data |>
+    mutate(
+      Smoking_years_clean = replace_na(Smoking_years_clean, predictor_median),
+      Pack_years_proxy = Cigarettes_per_Day / 20 * Smoking_years_clean
+    )
+}
+predictor_fit_data <- predictor_clean(q1_fit)
+predictor_tune_data <- predictor_clean(q1_tune)
+# Keep validation outcomes out of model fitting and selection.
+predictor_validation_features <- predictor_clean(select(q1_validation, -Outcome))
+
+predictor_curves <- list()
+for (variable in c("Age", "Cigarettes_per_Day", "Smoking_years_clean")) {
+  x <- predictor_fit_data[[variable]]
+  if (variable == "Age") {
+    basis <- splines::ns(x, df = 3)
+  } else {
+    basis <- splines::ns(
+      x, knots = unname(quantile(x[predictor_fit_data$Smoker == "Yes"], c(1/3, 2/3))),
+      Boundary.knots = range(x)
+    )
+  }
+  predictor_curves[[variable]] <- list(
+    knots = attr(basis, "knots"), boundary = attr(basis, "Boundary.knots")
+  )
+}
+
+predictor_select_data <- function(data, configuration) {
+  selected <- data |> select(any_of("Outcome"), all_of(configuration$Fields))
+  if (configuration$Spline) {
+    for (variable in names(predictor_curves)) {
+      settings <- predictor_curves[[variable]]
+      basis <- splines::ns(selected[[variable]], knots = settings$knots,
+                           Boundary.knots = settings$boundary)
+      selected[[variable]] <- NULL
+      selected[paste0(variable, "_s", seq_len(ncol(basis)))] <- as.data.frame(basis)
+    }
+  }
+  selected
+}
+```
+
+### Count diagnoses caught and false alarms
+
+A cutoff flags a record when its score is at least that value. To catch at least 80% of diagnoses in the tuning records, we use the score at the 80% position among diagnosed records, sorted from highest to lowest. We include all tied scores. We also calculate an 85% cutoff for the same models. Recall is the share of recorded diagnoses caught; precision is the share of flagged records with a diagnosis. The false-positive rate is the share of records without a diagnosis that are flagged. AUC summarizes how well the scores rank diagnosed records above other records.
+
+```{r q1-predictor-measures}
+predictor_measure <- function(truth, flagged) {
+  tp <- sum(truth == 1 & flagged)
+  fp <- sum(truth == 0 & flagged)
+  positive <- sum(truth == 1)
+  negative <- sum(truth == 0)
+  tibble(
+    N = length(truth), Positive = positive, Flagged = sum(flagged),
+    TP = tp, FP = fp, FN = positive - tp, TN = negative - fp,
+    Recall = tp / positive, Precision = tp / sum(flagged),
+    FPR = fp / negative, Flag_rate = mean(flagged)
+  )
+}
+predictor_cutoff <- function(truth, score, target) {
+  sort(score[truth == 1], decreasing = TRUE)[ceiling(target * sum(truth == 1))]
+}
+predictor_auc <- function(truth, score) {
+  ranks <- rank(round(score, 12))
+  positive <- sum(truth)
+  negative <- length(truth) - positive
+  (sum(ranks[truth == 1]) - positive * (positive + 1) / 2) / (positive * negative)
+}
+predictor_target_scores <- function(predictions) {
+  map_dfr(c(.80, .85), function(target) {
+    threshold <- predictor_cutoff(predictions$Truth, predictions$Score, target)
+    bind_cols(
+      tibble(Target = target, Threshold = threshold,
+             AUC = predictor_auc(predictions$Truth, predictions$Score)),
+      predictor_measure(predictions$Truth, predictions$Score >= threshold)
+    )
+  })
+}
+```
+
+### Fit the models, choose cutoffs, and evaluate
+
+The repeated fitting loop below follows the same recipe and workflow sequence as the class examples. Dummy variables represent categories; the remaining recipe steps remove constant or redundant columns and put numeric predictors on a common scale. These steps learn their settings from fitting records only.
+
+For efficiency, each fitted model predicts both sets of features before we discard it. **Only tuning outcomes choose the model and cutoffs.** We do not use validation outcomes until those choices are fixed. We keep predictions rather than saving the fitted models, which keeps the analysis files smaller. The tuning winner minimizes false alarms at the 80% target; AUC and configuration ID break any remaining ties. We then evaluate that winner and the prespecified reference and benchmarks without adjusting their cutoffs.
+
+```{r q1-predictor-fit-and-evaluate, cache=TRUE, cache.vars='predictor_results'}
+predictor_tune_predictions <- list()
+predictor_validation_scores <- list()
+predictor_status <- list()
+predictor_smoking_rates <- tapply(
+  as.numeric(q1_fit$Outcome == "Yes"), q1_fit$Smoker, mean
+)
+
+for (configuration in predictor_configs) {
+  id <- configuration$ID
+  message(id, ": ", configuration$Label)
+  started <- Sys.time()
+  model_warnings <- character()
+  fit_error <- ""
+
+  tryCatch(withCallingHandlers({
+    if (configuration$Model %in% c("Smoking", "Priority")) {
+      tuning_probability <- as.numeric(
+        predictor_smoking_rates[as.character(q1_tune$Smoker)]
+      )
+      validation_probability <- as.numeric(
+        predictor_smoking_rates[as.character(q1_validation$Smoker)]
+      )
+      encoded_predictors <- 1L
+    } else {
+      model_data <- predictor_select_data(predictor_fit_data, configuration)
+      predictor_recipe <- recipe(Outcome ~ ., data = model_data) |>
+        step_dummy(all_nominal_predictors())
+
+      if (configuration$Interaction == "country") {
+        predictor_recipe <- predictor_recipe |>
+          step_interact(terms = ~ Smoker_Yes:starts_with("Country_"))
+      }
+      if (configuration$Interaction == "clinical") {
+        predictor_recipe <- predictor_recipe |>
+          step_interact(terms = ~ Smoker_Yes:(Age + Gender_Male +
+                                              Family_History_Yes + Passive_Smoker_Yes))
+      }
+      predictor_recipe <- predictor_recipe |>
+        step_zv(all_predictors()) |>
+        step_lincomb(all_numeric_predictors()) |>
+        step_normalize(all_numeric_predictors())
+
+      predictor_spec <- logistic_reg() |>
+        set_engine("glm", model = FALSE, x = FALSE, y = FALSE)
+      if (configuration$Model == "Ridge") {
+        predictor_spec <- logistic_reg(penalty = configuration$Penalty, mixture = 0) |>
+          set_engine("glmnet", path_values = c(.1, .01, .001, .0001))
+      }
+      predictor_workflow <- workflow() |>
+        add_recipe(predictor_recipe) |>
+        add_model(predictor_spec)
+      predictor_model <- fit(predictor_workflow, data = model_data)
+      predictor_engine <- extract_fit_engine(predictor_model)
+      if (inherits(predictor_engine, "glm") && !predictor_engine$converged) {
+        stop("Logistic model did not converge")
+      }
+      encoded_predictors <- ncol(extract_mold(predictor_model)$predictors)
+      tuning_probability <- predict(
+        predictor_model,
+        new_data = predictor_select_data(predictor_tune_data, configuration),
+        type = "prob"
+      )$.pred_Yes
+      validation_probability <- predict(
+        predictor_model,
+        new_data = predictor_select_data(predictor_validation_features, configuration),
+        type = "prob"
+      )$.pred_Yes
+      rm(predictor_model, predictor_engine, predictor_workflow)
+    }
+    stopifnot(all(is.finite(tuning_probability)), all(is.finite(validation_probability)))
+  }, warning = function(w) {
+    model_warnings <<- c(model_warnings, conditionMessage(w))
+    invokeRestart("muffleWarning")
+  }), error = function(e) {
+    fit_error <<- conditionMessage(e)
+  })
+
+  predictor_status[[id]] <- tibble(
+    ID = id, Status = if (fit_error == "") "ok" else "failed",
+    Seconds = as.numeric(difftime(Sys.time(), started, units = "secs")),
+    Warnings = paste(unique(model_warnings), collapse = " | "), Error = fit_error,
+    Encoded_predictors = if (fit_error == "") encoded_predictors else NA_integer_
+  )
+  if (fit_error != "") stop(id, ": ", fit_error)
+
+  tuning_score <- tuning_probability
+  validation_score <- validation_probability
+  if (configuration$Model == "Priority") {
+    tuning_score <- as.numeric(q1_tune$Smoker == "Yes") + q1_tune$Tie_key
+    validation_score <- as.numeric(q1_validation$Smoker == "Yes") + q1_validation$Tie_key
+  }
+  predictor_tune_predictions[[id]] <- tibble(
+    ID = id, Label = configuration$Label, Record_ID = q1_tune$Record_ID,
+    Truth = as.integer(q1_tune$Outcome == "Yes"),
+    Score = round(tuning_score, 12), Probability = tuning_probability
+  )
+  predictor_validation_scores[[id]] <- tibble(
+    ID = id, Label = configuration$Label, Record_ID = q1_validation$Record_ID,
+    Score = round(validation_score, 12), Probability = validation_probability
+  )
+}
+
+predictor_tune_predictions <- bind_rows(predictor_tune_predictions)
+predictor_status <- bind_rows(predictor_status)
+predictor_tuning <- predictor_tune_predictions |>
+  group_by(ID, Label) |>
+  group_modify(~ predictor_target_scores(.x)) |>
+  ungroup()
+predictor_eligible <- predictor_tuning |>
+  filter(Target == .80, !ID %in% c("P02", "P03")) |>
+  arrange(FP, desc(AUC), ID)
+predictor_winner <- slice_head(predictor_eligible, n = 1)
+predictor_new_winner <- predictor_eligible |>
+  filter(ID != "P01") |>
+  slice_head(n = 1)
+predictor_selected <- unique(c(
+  predictor_winner$ID, predictor_new_winner$ID, "P01", "P02", "P03", "P20"
+))
+predictor_policies <- predictor_tuning |>
+  filter(ID %in% predictor_selected) |>
+  select(ID, Label, Target, Threshold)
+predictor_lock <- list(
+  Winner = predictor_winner, New_winner = predictor_new_winner,
+  Policies = predictor_policies
+)
+
+# Model choices and both cutoffs are now fixed; attach validation outcomes.
+predictor_predictions <- bind_rows(predictor_validation_scores[predictor_selected]) |>
+  left_join(
+    transmute(q1_validation, Record_ID, Truth = as.integer(Outcome == "Yes")),
+    by = "Record_ID"
+  ) |>
+  select(ID, Label, Record_ID, Truth, Score, Probability)
+predictor_validation <- map_dfr(seq_len(nrow(predictor_policies)), function(i) {
+  policy <- predictor_policies[i, ]
+  predictions <- filter(predictor_predictions, ID == policy$ID)
+  bind_cols(policy, predictor_measure(
+    predictions$Truth, predictions$Score >= policy$Threshold
+  ))
+}) |>
+  rowwise() |>
+  mutate(
+    Recall_lower = binom.test(TP, Positive)$conf.int[1],
+    Recall_upper = binom.test(TP, Positive)$conf.int[2]
+  ) |>
+  ungroup()
+
+predictor_results <- list(
+  Lock = predictor_lock, Predictions = predictor_predictions,
+  Validation = predictor_validation, Registry = predictor_registry,
+  Counts = tibble(
+    Partition = c("Fit", "Tune", "Validation"),
+    N = c(nrow(q1_fit), nrow(q1_tune), nrow(q1_validation)),
+    Positive = c(sum(q1_fit$Outcome == "Yes"), sum(q1_tune$Outcome == "Yes"),
+                 sum(q1_validation$Outcome == "Yes"))
+  ),
+  Tuning = predictor_tuning, Tuning_predictions = predictor_tune_predictions,
+  Status = predictor_status,
+  Membership = bind_rows(
+    transmute(q1_fit, Record_ID, Partition = "Fit"),
+    transmute(q1_tune, Record_ID, Partition = "Tune"),
+    transmute(q1_validation, Record_ID, Partition = "Validation")
+  )
+)
+```
+
+The tables below show all 26 choices on tuning records and the fixed policies on validation records. A change in false alarms should be read alongside the share of diagnoses caught: a model catching fewer diagnoses is doing less work. These partitions have been examined earlier in the project, so the results remain exploratory rather than an independent clinical validation.
+
+```{r q1-predictor-comparison-tables}
+predictor_results$Registry
+predictor_results$Status |> select(-Seconds)
+predictor_results$Tuning |>
+  filter(Target == .80) |>
+  arrange(FP, desc(AUC), ID) |>
+  select(ID, Label, TP, FP, Recall, Precision, AUC)
+predictor_results$Validation |>
+  select(ID, Label, Target, TP, FP, FN, Recall, Precision, Flag_rate,
+         Recall_lower, Recall_upper)
+```
+
+
+## 5. Compare detection targets
+
+These calculations use the retained 12-input model. A cutoff is chosen on the tuning records and then applied unchanged to the validation records. The counting function reports cases found, false alarms, and an interval for recall.
+
+```{r q1-policy-calculations}
+# Recompute confusion-table counts and exact binomial recall intervals.
+measure_policy <- function(truth, flag) {
+  stopifnot(length(truth) == length(flag), all(truth %in% c(0, 1)), !anyNA(flag))
+  positive <- sum(truth == 1)
+  negative <- sum(truth == 0)
+  stopifnot(positive > 0, negative > 0)
+  tp <- sum(flag & truth == 1)
+  fp <- sum(flag & truth == 0)
+  ci <- stats::binom.test(tp, positive)$conf.int
+  tibble(N = length(truth), Positive = positive, Flagged = sum(flag), TP = tp, FP = fp, FN = positive -
+    tp, TN = negative - fp, Recall = tp/positive, Precision = if (sum(flag) > 0)
+    tp/sum(flag) else NA_real_, FPR = fp/negative, Flag_rate = mean(flag), Recall_lower = ci[1], Recall_upper = ci[2])
+}
+get_prediction <- function(predictions, id) {
+  d <- predictions[predictions$ID == id, , drop = FALSE]
+  if (!nrow(d))
+    stop("Missing predictions for ", id)
+  stopifnot(!anyDuplicated(d$Record_ID), all(is.finite(d$Score)))
+  d[order(d$Record_ID), , drop = FALSE]
+}
+sampling_validation <- sampling_results$Validation
+predictor_validation <- predictor_results$Validation
+sample_reference <- get_prediction(sampling_results$Predictions, "R004")
+tuning_reference <- get_prediction(sampling_results$Tuning_predictions, "R004")
+membership1 <- arrange(sampling_results$Membership, Record_ID)
+
+# Select the 80%, 90%, 95%, and 99% cutoffs using tuning outcomes only.
+# The validation records were examined earlier in the project, so these are
+# exploratory comparisons even though no validation label chooses a cutoff.
+targets <- c(0.8, 0.9, 0.95, 0.99)
+positive_scores <- sort(tuning_reference$Score[tuning_reference$Truth == 1], decreasing = TRUE)
+thresholds <- vapply(targets, function(target) {
+  positive_scores[ceiling(target * length(positive_scores))]
+}, numeric(1))
+threshold_comparison <- bind_rows(lapply(seq_along(targets), function(i) {
+  bind_cols(tibble(Target = targets[i], Threshold = thresholds[i]), measure_policy(sample_reference$Truth,
+    sample_reference$Score >= thresholds[i]))
+}))
+retained_policies <- filter(sampling_validation, ID == "R004")
+retained80 <- filter(retained_policies, Target == 0.8)
+
+# Preserve the score histogram's separate denominators for Yes and No groups.
+bin_width <- 0.002
+breaks <- seq(0, ceiling(max(sample_reference$Raw_probability)/bin_width) * bin_width, by = bin_width)
+if (length(breaks) < 2L) breaks <- c(0, bin_width)
+histogram <- sample_reference %>%
+  mutate(Group = if_else(Truth == 1, "Recorded diagnosis", "No recorded diagnosis"), Bin = findInterval(Raw_probability,
+    breaks, rightmost.closed = TRUE)) %>%
+  count(Group, Bin) %>%
+  group_by(Group) %>%
+  mutate(Share = n/sum(n), Score = breaks[Bin] + bin_width/2) %>%
+  ungroup()
+```
+
+## 6. How certain are the differences?
+
+The two policies act on the same records, so we compare their paired outcomes. This uncertainty calculation is a project extension beyond the lecture examples. It keeps the existing 50,000 resamples and seeds. The multinomial calculation counts the same possible paired changes (−1, 0, +1) without making 50,000 full copies of the data. The intervals do not include uncertainty from refitting or choosing a model.
+
+```{r q1-paired-uncertainty}
+# Paired bootstrap: two fixed policies act on the same records. Within each
+# diagnosis stratum, a record contributes -1, 0, or +1 to their count difference.
+# A multinomial draw of these observed counts is equivalent to resampling the
+# paired records and is much faster than storing 50,000 full resamples.
+replicates <- 50000L
+paired_intervals <- function(predictions, policies, first_id, reference_id, target, label,
+  seed_record) {
+  get_cut <- function(id) {
+    x <- policies$Threshold[policies$ID == id & policies$Target == target]
+    stopifnot(length(x) == 1L, is.finite(x))
+    x
+  }
+  first <- get_prediction(predictions, first_id)
+  reference <- get_prediction(predictions, reference_id)
+  stopifnot(identical(first$Record_ID, reference$Record_ID), identical(first$Truth, reference$Truth))
+  f1 <- first$Score >= get_cut(first_id)
+  f0 <- reference$Score >= get_cut(reference_id)
+  delta <- as.integer(f1) - as.integer(f0)
+  pos_delta <- delta[first$Truth == 1]
+  neg_delta <- delta[first$Truth == 0]
+  sample_difference <- function(d) {
+    frequency <- tabulate(d + 2L, nbins = 3L)
+    draws <- stats::rmultinom(replicates, size = length(d), prob = frequency/sum(frequency))
+    difference <- as.vector(c(-1, 0, 1) %*% draws)
+    list(interval = unname(stats::quantile(difference, c(0.025, 0.975), type = 7)), standard_error = stats::sd(d)/sqrt(length(d)))
+  }
+  p <- sample_difference(pos_delta)
+  n <- sample_difference(neg_delta)
+  npos <- length(pos_delta)
+  nneg <- length(neg_delta)
+  tibble(Target = target, Comparison = label, N_positive = npos, N_negative = nneg, TP_first = sum(f1 &
+    first$Truth == 1), TP_reference = sum(f0 & first$Truth == 1), TP_difference = sum(pos_delta),
+    TP_CI_lower = p$interval[1], TP_CI_upper = p$interval[2], Recall_difference_pp = 100 *
+      sum(pos_delta)/npos, Recall_CI_lower_pp = 100 * p$interval[1]/npos, Recall_CI_upper_pp = 100 *
+      p$interval[2]/npos, Recall_SE_pp = 100 * p$standard_error, FP_first = sum(f1 &
+      first$Truth == 0), FP_reference = sum(f0 & first$Truth == 0), FP_difference = sum(neg_delta),
+    FP_CI_lower = n$interval[1], FP_CI_upper = n$interval[2], FPR_difference_pp = 100 *
+      sum(neg_delta)/nneg, FPR_CI_lower_pp = 100 * n$interval[1]/nneg, FPR_CI_upper_pp = 100 *
+      n$interval[2]/nneg, FPR_SE_pp = 100 * n$standard_error, Positive_discordant = sum(pos_delta !=
+      0), Negative_discordant = sum(neg_delta != 0), Replicates = replicates, Seed = seed_record)
+}
+RNGkind("Mersenne-Twister", "Inversion", "Rejection")
+set.seed(6120191)
+sampling_paired <- bind_rows(lapply(c(0.85, 0.8), function(target) {
+  bind_rows(lapply(c("R004", "R002"), function(reference_id) {
+    paired_intervals(sampling_results$Predictions, sampling_results$Lock$Policies, "R011",
+      reference_id, target, paste("R011 minus", reference_id), 6120191L)
+  }))
+})) %>%
+  rename(TP_R011 = TP_first, FP_R011 = FP_first)
+winner_id <- as.character(predictor_results$Lock$Winner$ID)
+stopifnot(length(winner_id) == 1L)
+winner_label <- predictor_results$Registry$Label[match(winner_id, predictor_results$Registry$ID)]
+comparison_label <- if (winner_id == "P05") "P05 without Country minus P01 full12" else paste(winner_id,
+  winner_label, "minus P01 full12")
+set.seed(6120192)
+predictor_paired <- bind_rows(lapply(c(0.8, 0.85), function(target) {
+  paired_intervals(predictor_results$Predictions, predictor_results$Lock$Policies, winner_id,
+    "P01", target, comparison_label, 6120192L)
+}))
+```
+
+## 7. Data quality and predictor eligibility
+
+The numerical report uses `skim_without_charts()` and the categorical report uses the class notes’ `mode_stats()` pattern. Summaries are calculated before imputation. The checks below also show why diagnosis-revealing variables were excluded and why country-related fields may repeat information.
+
+```{r q1-quality-summary-calculations}
+# Course-style quality summaries. Missing derived values are counted before
+# model imputation; imputation itself was already learned in the fitting data.
+descriptive <- raw %>%
+  mutate(Smoking_years_clean = if_else(Years_of_Smoking > Age, NA_real_, as.numeric(Years_of_Smoking)),
+    Pack_years_proxy = Cigarettes_per_Day/20 * Smoking_years_clean)
+numeric_vars <- c("Age", "Cigarettes_per_Day", "Smoking_years_clean", "Pack_years_proxy")
+categorical_vars <- c("Gender", "Smoker", "Passive_Smoker", "Family_History", "Air_Pollution_Exposure",
+  "Occupational_Exposure", "Indoor_Pollution", "Country", "Lung_Cancer_Diagnosis")
+numeric_skim <- descriptive %>%
+  select(all_of(numeric_vars)) %>%
+  skimr::skim_without_charts() %>%
+  as.data.frame()
+numeric_quality <- numeric_skim %>%
+  transmute(Feature = skim_variable, Available = nrow(descriptive) - n_missing, Missing = n_missing,
+    Missing_percent = 100 * n_missing/nrow(descriptive), Distinct = map_int(skim_variable,
+      ~n_distinct(descriptive[[.x]], na.rm = TRUE)), Mean = numeric.mean, SD = numeric.sd,
+    Minimum = numeric.p0, Q1 = numeric.p25, Median = numeric.p50, Q3 = numeric.p75, Maximum = numeric.p100)
+# This is the mode_stats pattern used in Data Quality Report.
+mode_stats <- function(x) {
+  counts <- sort(table(x, useNA = "no"), decreasing = TRUE)
+  n_obs <- sum(!is.na(x))
+  nth_name <- function(k) if (length(counts) >= k)
+    names(counts)[k] else NA_character_
+  nth_count <- function(k) if (length(counts) >= k)
+    as.integer(counts[[k]]) else NA_integer_
+  tibble(Mode = nth_name(1), Mode_count = nth_count(1), Mode_percent = 100 * nth_count(1)/n_obs,
+    Second_mode = nth_name(2), Second_mode_count = nth_count(2), Second_mode_percent = 100 *
+      nth_count(2)/n_obs)
+}
+categorical_data <- descriptive %>%
+  select(all_of(categorical_vars))
+categorical_quality <- tibble(Feature = names(categorical_data), Available = map_int(categorical_data,
+  ~sum(!is.na(.x))), Missing = map_int(categorical_data, ~sum(is.na(.x))), Missing_percent = map_dbl(categorical_data,
+  ~100 * sum(is.na(.x))/nrow(descriptive)), Distinct = map_int(categorical_data, ~n_distinct(.x,
+  na.rm = TRUE))) %>%
+  bind_cols(map(categorical_data, mode_stats) %>%
+    list_rbind())
+
+smoking <- raw %>%
+  group_by(Smoker) %>%
+  summarise(N = n(), Cases = sum(Lung_Cancer_Diagnosis == "Yes"), Rate = mean(Lung_Cancer_Diagnosis ==
+    "Yes"), .groups = "drop")
+count_text <- function(x) format(x, big.mark = ",", trim = TRUE, scientific = FALSE)
+description <- tibble(Characteristic = c("All records", "Recorded diagnoses", "Records without a recorded diagnosis",
+  "Countries", "Recorded smokers", "Age: mean (SD)", "Age: range", "Smoking duration greater than age",
+  "Missing values in original file"), Value = c(count_text(nrow(raw)), paste0(count_text(sum(raw$Lung_Cancer_Diagnosis ==
+  "Yes")), " (", round(100 * mean(raw$Lung_Cancer_Diagnosis == "Yes"), 2), "%)"), count_text(sum(raw$Lung_Cancer_Diagnosis ==
+  "No")), n_distinct(raw$Country), paste0(count_text(sum(raw$Smoker == "Yes")), " (", round(100 *
+  mean(raw$Smoker == "Yes"), 1), "%)"), sprintf("%.1f (%.1f)", mean(raw$Age), sd(raw$Age)),
+  paste(range(raw$Age), collapse = " to "), count_text(sum(raw$Years_of_Smoking > raw$Age)),
+  sum(is.na(raw))))
+
+# Recheck suspicious outcome fields and context aliases using Fit/Tune only.
+audit_rows <- inner_join(raw, membership1, by = c(ID = "Record_ID")) %>%
+  filter(Partition %in% c("Fit", "Tune"))
+quality_checks <- audit_rows %>%
+  group_by(Partition) %>%
+  summarise(N = n(), Cases = sum(Lung_Cancer_Diagnosis == "Yes"), Duration_invalid = sum(Years_of_Smoking >
+    Age), Stage_none_equals_No = all((Cancer_Stage == "None") == (Lung_Cancer_Diagnosis ==
+    "No")), Survival_zero_equals_No = all((Survival_Years == 0) == (Lung_Cancer_Diagnosis ==
+    "No")), Mortality_zero_equals_No = all((Mortality_Rate == 0) == (Lung_Cancer_Diagnosis ==
+    "No")), Noncases_with_adenocarcinoma_yes = sum(Lung_Cancer_Diagnosis == "No" & Adenocarcinoma_Type ==
+    "Yes"), Noncases_early_yes = sum(Lung_Cancer_Diagnosis == "No" & Early_Detection ==
+    "Yes"), Cases_treatment_none = sum(Lung_Cancer_Diagnosis == "Yes" & Treatment_Type ==
+    "None"), .groups = "drop")
+context_mapping <- audit_rows %>%
+  group_by(Country) %>%
+  summarise(Healthcare_levels = n_distinct(Healthcare_Access), Development_levels = n_distinct(Developed_or_Developing),
+    Population_levels = n_distinct(Population_Size), .groups = "drop")
+# Eligibility describes the project design; observed checks are exported separately.
+fields <- names(raw)
+individual <- c("Age", "Gender", "Smoker", "Cigarettes_per_Day", "Passive_Smoker", "Family_History",
+  "Air_Pollution_Exposure", "Occupational_Exposure", "Indoor_Pollution")
+eligibility <- tibble(Feature = fields, Eligibility = case_when(fields %in% individual ~ "Existing individual candidate",
+  fields == "Years_of_Smoking" ~ "Use cleaned training-imputed version", fields == "Country" ~
+    "Context candidate already included", fields %in% c("Healthcare_Access", "Developed_or_Developing") ~
+    "Context alternative to Country", fields == "Lung_Cancer_Diagnosis" ~ "Outcome only",
+  fields == "Population_Size" ~ "Exclude as redundant", fields %in% c("Cancer_Stage", "Survival_Years",
+    "Mortality_Rate") ~ "Exclude leakage", fields %in% c("Adenocarcinoma_Type", "Treatment_Type") ~
+    "Exclude postdiagnosis or undefined", fields == "ID" ~ "Exclude identifier", TRUE ~
+    "Exclude pending definition and prediction-time verification"), Rationale = case_when(fields %in%
+  individual ~ "Plausibly available before diagnosis, but exact timing is undocumented.",
+  fields == "Years_of_Smoking" ~ "Set duration exceeding age missing; impute using valid fitting smokers; preserve nonsmoker zeros.",
+  fields == "Country" ~ "Contextual predictor; random record splits do not test unseen-country generalization.",
+  fields %in% c("Healthcare_Access", "Developed_or_Developing") ~ "Country groupings, not additional independent patient measurements.",
+  fields == "Lung_Cancer_Diagnosis" ~ "Recorded Yes/No response; never use it as an input.",
+  fields == "Population_Size" ~ "Country alias; unsupported numeric interpretation for an individual prediction.",
+  fields %in% c("Cancer_Stage", "Survival_Years", "Mortality_Rate") ~ "Reveals diagnosis status or is observed after diagnosis; see Fit/Tune checks.",
+  fields %in% c("Adenocarcinoma_Type", "Treatment_Type") ~ "Histologic subtype and treatment are not established prediagnosis measurements.",
+  fields == "ID" ~ "Used only for record alignment and partition checks.", TRUE ~ "Definitions, denominators, dates or temporal availability are insufficiently documented."))
+conditional_rates <- bind_rows(lapply(c("Country", "Gender", "Family_History", "Passive_Smoker",
+  "Air_Pollution_Exposure", "Occupational_Exposure", "Indoor_Pollution", "Healthcare_Access"),
+  function(v) {
+    audit_rows %>%
+      transmute(Partition, Smoker, Feature = v, Level = as.character(.data[[v]]), Diagnosis = Lung_Cancer_Diagnosis ==
+        "Yes") %>%
+      group_by(Partition, Smoker, Feature, Level) %>%
+      summarise(N = n(), Cases = sum(Diagnosis), Diagnosis_rate = mean(Diagnosis), .groups = "drop")
+  }))
+```
+
+## 8. Save the results
+
+The following list stores the tables needed by the companion paper. It contains results from the fits above. The CSV files are also saved so that each comparison can be opened separately.
+
+```{r q1-save-paper-results}
+s <- list(provenance = list(prepared = format(Sys.Date(), "%B %d, %Y"), retained_model = "R004 = P01; ordinary natural-balance logistic; retained after review",
+  bootstrap_rng = "R Mersenne-Twister / Inversion / Rejection; multinomial categories -1, 0, +1",
+  computation = "All tables and figures were recalculated from the model outputs in this notebook."),
+  data = list(description = as.data.frame(description), smoking = as.data.frame(smoking),
+    numeric_quality = as.data.frame(numeric_quality), categorical_quality = as.data.frame(categorical_quality),
+    quality_checks = as.data.frame(quality_checks), context_mapping = as.data.frame(context_mapping),
+    conditional_rates = as.data.frame(conditional_rates)), retained = list(policies = as.data.frame(retained_policies),
+    histogram = as.data.frame(histogram)), original = list(registry = as.data.frame(class_results$Model_registry),
+    grid = as.data.frame(class_results$Grid_scores), families = as.data.frame(class_results$Family_scores),
+    test = as.data.frame(class_results$Test_scores), fit_status = as.data.frame(class_results$Fit_status),
+    folds = as.data.frame(class_results$Fold_scores), split_counts = as.data.frame(class_results$Split_counts)),
+  sampling = list(registry = as.data.frame(sampling_results$Registry), status = as.data.frame(sampling_results$Status),
+    tuning = as.data.frame(sampling_results$Tuning), validation = as.data.frame(sampling_validation),
+    default = as.data.frame(sampling_results$Default_cutoff), counts = as.data.frame(sampling_results$Counts),
+    selected_ids = as.character(sampling_results$Lock$Selected$ID), overall_id = as.character(sampling_results$Lock$Overall$ID),
+    paired = as.data.frame(sampling_paired)), predictors = list(registry = as.data.frame(predictor_results$Registry),
+    status = as.data.frame(predictor_results$Status), tuning = as.data.frame(predictor_results$Tuning),
+    validation = as.data.frame(predictor_validation), winner_id = winner_id, paired = as.data.frame(predictor_paired),
+    eligibility = as.data.frame(eligibility)), threshold_comparison = as.data.frame(threshold_comparison))
+exports <- list(retained_policies = retained_policies, retained_score_histogram = histogram,
+  recall_target_comparison = threshold_comparison, sampling_validation = sampling_validation,
+  predictor_validation = predictor_validation, sampling_paired_uncertainty = sampling_paired,
+  predictor_paired_uncertainty = predictor_paired, data_description = description, numeric_quality = numeric_quality,
+  categorical_quality = categorical_quality, predictor_eligibility = eligibility, eligibility_quality_checks = quality_checks,
+  context_mapping = context_mapping, conditional_feature_rates = conditional_rates)
+for (name in names(exports)) {
+  write_csv(exports[[name]], file.path(results_dir, paste0(name, ".csv")))
+}
+writeLines(c("Paired uncertainty: 50,000 diagnosis-stratified multinomial bootstrap replicates.",
+  "Generator: R Mersenne-Twister / Inversion / Rejection. Category order: -1, 0, +1.", "Sampling order: target85 R011-R004, R011-R002; target80 R011-R004, R011-R002; seed6120191.",
+  paste0("Predictor order: target80 then85; ", winner_id, " minus P01; seed6120192."), "Policies stay fixed. Percentile95% intervals exclude fitting/tuning uncertainty, dependence,",
+  "adaptive reuse of these records and uncertainty about another population. These are exploratory comparisons.",
+  "These intervals are freshly simulated in R; a different random-number implementation can change endpoints slightly."),
+  file.path(results_dir, "paired_uncertainty_method.txt"))
+saveRDS(s, file.path(results_dir, "report_results.rds"))
+```
+
+
+## 9. Tables and figures
+
+The tables retain every model comparison. The plots use the `ggplot()` and `geom_col()` pattern from the visualization notes. The additional paper-table calculations appear after these complete comparisons.
+
+```{r q1-table-formatting}
+fmt <- function(x, digits = 0) formatC(x, format = "f", digits = digits, big.mark = ",")
+pct <- function(x, digits = 1) paste0(fmt(100 * x, digits), "%")
+# A small formatting helper keeps the many comparison tables consistent.
+table_out <- function(x, caption, digits = 3) {
+  print(knitr::kable(x, caption = caption, digits = digits, format.args = list(big.mark = ",")))
+}
+retain80 <- filter(s$retained$policies, Target == 0.8)
+retain85 <- filter(s$retained$policies, Target == 0.85)
+strategy_labels <- c(Natural = "Original class balance", `Upsample 1:1` = "Upsampling 1:1",
+  `Downsample 1:1` = "Downsampling 1:1", `Downsample 4:1` = "Downsampling 4:1", `Class weights` = "Class weights")
+sampling_label <- function(id) ifelse(id == "R001", "Smoking only; keep ties", ifelse(id ==
+  "R002", "Smoking priority + random ties", ifelse(id == "R003", "Random priority", unname(strategy_labels[s$sampling$registry$Strategy[match(id,
+  s$sampling$registry$ID)]]))))
+predictor_label <- function(id) ifelse(id == "P20", "Remove direct smoking-history variables",
+  s$predictors$registry$Label[match(id, s$predictors$registry$ID)])
+family_label <- function(x) {
+  map <- c(Intercept = "Constant-probability / random-order baseline", `Smoking baseline` = "Smoking status only",
+    Logistic = "Ordinary logistic regression", Ridge = "Ridge logistic regression", Lasso = "Lasso logistic regression",
+    `Elastic net` = "Elastic-net logistic regression", LDA = "Linear discriminant analysis",
+    QDA = "Quadratic discriminant analysis", `Decision tree` = "Decision tree", Bagging = "Bagging",
+    `Random forest` = "Random forest", `Boosted trees` = "Boosted trees", `Linear SVM` = "Linear support-vector model",
+    `Polynomial SVM` = "Polynomial support-vector model", `RBF SVM` = "Radial support-vector model",
+    `Neural network` = "Neural network", kNN = "Nearest neighbors", `PCA logistic` = "Principal components + logistic regression")
+  ifelse(is.na(map[x]), x, unname(map[x]))
+}
+input_table <- data.frame(Input = c("Age", "Recorded gender", "Smoking status", "Cigarettes per day",
+  "Cleaned smoking years", "Passive-smoking exposure", "Family-history flag", "Air-pollution exposure",
+  "Occupational exposure", "Indoor pollution", "Country", "Smoking-exposure proxy"), Meaning = c("Recorded age in years",
+  "The gender category recorded in the file", "Recorded Yes/No smoking flag", "Reported smoking intensity",
+  "Years smoked; impossible durations are replaced using fitting records only", "Recorded Yes/No exposure flag",
+  "Recorded Yes/No family-history flag", "Recorded exposure category", "Recorded Yes/No exposure flag",
+  "Recorded Yes/No exposure flag", "Country category; a contextual measurement", "Cigarettes per day divided by 20, multiplied by cleaned smoking years"))
+operating_table <- s$retained$policies %>%
+  arrange(Target) %>%
+  transmute(`Tuning recall target` = pct(Target, 0), `Score cutoff` = formatC(Threshold,
+    format = "f", digits = 6), `Cases found` = fmt(TP), `Cases missed` = fmt(FN), Recall = pct(Recall),
+    `False alarms` = fmt(FP), `All records flagged` = paste0(fmt(Flagged), " (", pct(Flag_rate),
+      ")"), `Diagnoses among flags` = pct(Precision))
+main_alternatives <- bind_rows(s$sampling$validation %>%
+  filter(Target == 0.8, ID %in% unique(c("R004", s$sampling$selected_ids, "R002"))) %>%
+  mutate(Comparison = if_else(ID == "R004", "Retained: full 12-input, original balance",
+    sampling_label(ID))), s$predictors$validation %>%
+  filter(Target == 0.8, ID %in% unique(c(s$predictors$winner_id, "P20"))) %>%
+  mutate(Comparison = predictor_label(ID))) %>%
+  transmute(Comparison, `Cases found` = fmt(TP), `Cases missed` = fmt(FN), Recall = pct(Recall),
+    `False alarms` = fmt(FP), `Records flagged` = pct(Flag_rate), `Diagnoses among flags` = pct(Precision))
+old_family_table <- s$original$families %>%
+  transmute(Model = family_label(Family), `Diagnoses found` = fmt(Cases_10), Recall = pct(Recall_10),
+    `Diagnoses among reviewed` = pct(Precision_10), `ROC AUC` = round(ROC_AUC, 3), `Average precision` = round(Average_precision,
+      3), `Eligible for selection` = if_else(Selection_eligible, "Yes", "No: fitting/calibration diagnostic"))
+old_grid_table <- s$original$grid %>%
+  left_join(select(s$original$registry, Config_ID, Inputs), by = "Config_ID") %>%
+  transmute(ID = Config_ID, Model = family_label(Family), Settings = Parameters, `PCA components` = if_else(is.na(PCA_components),
+    "—", as.character(PCA_components)), `Diagnoses found` = fmt(Cases_10), Recall = pct(Recall_10),
+    `ROC AUC` = round(ROC_AUC, 3), `Average precision` = round(Average_precision, 3), `Brier error` = round(Brier,
+      5), Eligible = if_else(Selection_eligible, "Yes", "No"))
+old_test_table <- s$original$test %>%
+  transmute(Model = family_label(Family), `Reviewed records` = fmt(Reviewed_10), `Diagnoses found` = fmt(Cases_10),
+    `False alarms` = fmt(Noncases_10), Recall = pct(Recall_10), `Diagnoses among reviewed` = pct(Precision_10))
+old_diagnostics <- s$original$fit_status %>%
+  group_by(Family) %>%
+  summarise(`Fits run` = n(), `Failed fits` = sum(Status != "ok"), `Probability-calibration issues` = sum(Calibration_issue),
+    `Neural-network convergence issues` = sum(!is.na(NN_convergence) & NN_convergence !=
+      0), .groups = "drop") %>%
+  mutate(Family = family_label(Family))
+sampling_balance <- s$sampling$status %>%
+  filter(ID %in% s$sampling$selected_ids) %>%
+  left_join(select(s$sampling$registry, ID, Strategy), by = "ID") %>%
+  transmute(Strategy = unname(strategy_labels[Strategy]), `Rows used in fitting` = fmt(Train_n),
+    `Diagnosed rows` = fmt(Train_positive), `Other rows` = fmt(Train_n - Train_positive))
+sampling_tuning <- s$sampling$tuning %>%
+  mutate(Target = if_else(Target == 0.8, "80", "85"), Result = paste0(fmt(FP), " FP; ", pct(Recall),
+    " recall")) %>%
+  select(ID, Family, Strategy, Target, Result) %>%
+  pivot_wider(names_from = Target, values_from = Result, names_prefix = "Tuning target ") %>%
+  left_join(select(s$sampling$registry, ID, Penalty, Min_n, Mtry, Depth), by = "ID") %>%
+  mutate(Settings = case_when(Family == "Lasso" ~ paste0("Penalty ", Penalty), Family ==
+    "Random forest" ~ paste0("200 trees; mtry ", Mtry, "; minimum node ", Min_n), Family ==
+    "Boosted trees" ~ paste0("250 trees; depth ", Depth, "; learning rate 0.03"), TRUE ~
+    "No tuning setting")) %>%
+  select(ID, Family, Strategy, Settings, starts_with("Tuning target"))
+validation_table <- function(d, kind) {
+  label <- if (kind == "sampling")
+    sampling_label(d$ID) else predictor_label(d$ID)
+  d %>%
+    mutate(Comparison = label) %>%
+    arrange(ID, Target) %>%
+    transmute(ID, Comparison, `Tuning target` = pct(Target, 0), `Cases found` = fmt(TP),
+      `Cases missed` = fmt(FN), Recall = pct(Recall), `False alarms` = fmt(FP), `False-alarm rate` = pct(FPR),
+      Flagged = pct(Flag_rate), Precision = pct(Precision))
+}
+sampling_default <- s$sampling$default %>%
+  filter(ID %in% c(s$sampling$selected_ids, "R001")) %>%
+  transmute(Comparison = sampling_label(ID), `Cases found` = fmt(TP), Recall = pct(Recall),
+    `False alarms` = fmt(FP), `Flagged records` = pct(Flag_rate))
+paired_table <- function(d) d %>%
+  transmute(Comparison, `Tuning target` = pct(Target, 0), `Change in cases found (95% interval)` = paste0(TP_difference,
+    " [", TP_CI_lower, ", ", TP_CI_upper, "]"), `Change in false alarms (95% interval)` = paste0(FP_difference,
+    " [", FP_CI_lower, ", ", FP_CI_upper, "]"))
+predictor_tuning <- s$predictors$tuning %>%
+  mutate(Target = if_else(Target == 0.8, "80", "85"), Result = paste0(fmt(FP), " FP; ", pct(Recall),
+    " recall")) %>%
+  select(ID, Label, Target, Result) %>%
+  pivot_wider(names_from = Target, values_from = Result, names_prefix = "Tuning target ") %>%
+  left_join(select(s$predictors$registry, ID, Input_count), by = "ID") %>%
+  mutate(Label = predictor_label(ID)) %>%
+  select(ID, Candidate = Label, `Input fields` = Input_count, starts_with("Tuning target"))
+cutoff_table <- bind_rows(s$sampling$validation %>%
+  mutate(Experiment = "Sampling", Comparison = sampling_label(ID)), s$predictors$validation %>%
+  mutate(Experiment = "Predictors", Comparison = predictor_label(ID))) %>%
+  transmute(Experiment, ID, Comparison, `Tuning target` = pct(Target, 0), `Frozen cutoff` = formatC(Threshold,
+    format = "f", digits = 12), `Observed recall` = pct(Recall), `95% recall interval` = paste0(pct(Recall_lower),
+    "–", pct(Recall_upper)))
+theme_set(theme_minimal(base_size = 12, base_family = "sans") + theme(plot.title = element_text(face = "bold",
+  colour = "#173c4f", size = 16), plot.subtitle = element_text(colour = "#526875", size = 11),
+  panel.grid.minor = element_blank(), legend.position = "bottom", legend.title = element_blank(),
+  plot.title.position = "plot", plot.margin = margin(12, 18, 12, 12)))
+
+
+
+
+# The target comparison uses one unchanged fitted model and four tuning cutoffs.
+target_comparison <- s$threshold_comparison
+target99 <- filter(target_comparison, Target == 0.99)
+extra_cases99 <- target99$TP - retain80$TP
+extra_false99 <- target99$FP - retain80$FP
+stopifnot(identical(target_comparison$Target, c(0.8, 0.9, 0.95, 0.99)))
+target_comparison_table <- target_comparison %>%
+  transmute(`Tuning target` = pct(Target, 0), `Actual recall` = pct(Recall), `Diagnoses found` = fmt(TP),
+    `Diagnoses missed` = fmt(FN), `False alarms` = fmt(FP), `All records flagged` = paste0(fmt(Flagged),
+      " (", pct(Flag_rate), ")"), `Diagnoses among flags` = pct(Precision))
+target_cutoffs <- target_comparison %>%
+  transmute(`Tuning target` = pct(Target, 0), `Score cutoff` = formatC(Threshold, format = "f",
+    digits = 12), `Observed recall` = pct(Recall), `95% recall interval` = paste0(pct(Recall_lower),
+    "–", pct(Recall_upper)))
+
+
+sampling_winner_row <- s$sampling$registry %>%
+  filter(ID == s$sampling$overall_id)
+sampling_winner_name <- paste(sampling_label(s$sampling$overall_id), tolower(sampling_winner_row$Family))
+predictor_winner_name <- predictor_label(s$predictors$winner_id)
+if (sampling_winner_row$Family == "Logistic" && sampling_winner_row$Strategy == "Upsample 1:1") sampling_winner_name <- "Logistic regression with equal-class upsampling"
+if (s$predictors$winner_id == "P05") predictor_winner_name <- "a model without country"
+
+```
+
+```{r q1-complete-tables, results='asis'}
+table_out(input_table, "The 12 retained inputs")
+table_out(old_family_table, "All 18 class-model families or benchmarks")
+table_out(old_grid_table, "All 43 class-model configurations and development results")
+table_out(old_test_table, "Historical reserve: only the locked selected class-model rules")
+table_out(old_diagnostics, "Class-model fitting diagnostics")
+table_out(sampling_balance, "Training row counts for each selected sampling strategy")
+table_out(sampling_tuning, "All 36 sampling configurations at both tuning targets")
+table_out(validation_table(s$sampling$validation, "sampling"), "Sampling validation results")
+table_out(sampling_default, "Diagnostic raw 0.5-cutoff results")
+table_out(paired_table(s$sampling$paired), "Paired sampling comparisons")
+table_out(predictor_tuning, "All 26 predictor configurations at both tuning targets")
+table_out(s$predictors$registry, "Predictor configurations and inputs")
+table_out(validation_table(s$predictors$validation, "predictors"), "Predictor validation results")
+table_out(paired_table(s$predictors$paired), "Paired predictor comparison")
+table_out(target_comparison_table, "Retained model: 80%, 90%, 95%, and 99% detection targets")
+table_out(target_cutoffs, "Four exact cutoffs and recall intervals")
+table_out(cutoff_table, "All historical locked sampling and predictor cutoffs")
+table_out(class_results$Final_coefficients, "Coefficients from the selected class model")
+table_out(class_results$Nonzero_predictors, "Predictors retained by the selected class model")
+table_out(s$data$description, "Source-file checks")
+table_out(s$data$numeric_quality, "Numerical data-quality report before imputation")
+table_out(s$data$categorical_quality, "Categorical data-quality report")
+table_out(s$predictors$eligibility, "Predictor eligibility and reasons for exclusion")
+table_out(s$data$quality_checks, "Checks for diagnosis-revealing fields: fitting and tuning data")
+table_out(s$data$context_mapping, "Country-related fields and repeated information")
+table_out(s$data$conditional_rates, "Diagnosis rates within smoking and predictor groups")
+```
+
+```{r q1-plot-workload, fig.height=5}
+d <- data.frame(Outcome = c("Diagnosis found", "Diagnosis missed", "False alarm", "No diagnosis; not flagged"),
+  Count = c(retain80$TP, retain80$FN, retain80$FP, retain80$TN), Colour = c("#217d8f", "#b85353",
+    "#c47745", "#718b98")) %>%
+  mutate(Per1000 = 1000 * Count/retain80$N, Outcome = factor(Outcome, levels = rev(Outcome)))
+ggplot(d, aes(Per1000, Outcome, fill = I(Colour))) + geom_col(width = 0.6) + geom_text(aes(label = fmt(Per1000,
+  1)), hjust = -0.15, size = 4.2) + scale_x_continuous(expand = expansion(mult = c(0, 0.15))) +
+  labs(title = "The retained model catches most diagnoses, with many false alarms", subtitle = "Per 1,000 validation records, at the cutoff targeting 80% tuning recall",
+    x = "Records per 1,000 total records", y = NULL)
+```
+
+```{r q1-plot-target-workload, fig.height=5}
+totals <- target_comparison %>%
+  mutate(Target_label = factor(pct(Target, 0), levels = c("80%", "90%", "95%", "99%")))
+d <- totals %>%
+  select(Target_label, TP, FP) %>%
+  pivot_longer(c(TP, FP), names_to = "Outcome", values_to = "Count") %>%
+  mutate(Outcome = factor(Outcome, levels = c("TP", "FP"), labels = c("Recorded diagnosis found",
+    "False alarm")))
+ggplot(d, aes(Target_label, Count, fill = Outcome)) + geom_col(width = 0.6) + geom_text(data = totals,
+  aes(x = Target_label, y = Flagged, label = paste0(fmt(Flagged), " (", pct(Flag_rate), ")")),
+  inherit.aes = FALSE, vjust = -0.65, size = 3.8) + scale_fill_manual(values = c(`Recorded diagnosis found` = "#217d8f",
+  `False alarm` = "#c47745")) + scale_y_continuous(labels = scales::label_comma(), limits = c(0,
+  39000), expand = expansion(mult = c(0, 0.02))) + labs(title = "Higher detection targets mainly add false alarms",
+  subtitle = "The same 12-input model, evaluated on 35,302 records", x = "Detection target chosen on tuning records",
+  y = "Number of records flagged")
+```
+
+```{r q1-plot-original, fig.height=5}
+d <- s$original$test %>%
+  mutate(Label = case_when(Family == "Intercept" ~ "One fixed random ordering", Family ==
+    "Smoking baseline" ~ "Smoking status only", TRUE ~ family_label(Family))) %>%
+  arrange(Cases_10) %>%
+  mutate(Label = factor(Label, levels = Label))
+ggplot(d, aes(Cases_10, Label)) + geom_col(fill = "#217d8f", width = 0.55) + geom_text(aes(label = paste0(fmt(Cases_10),
+  " diagnoses")), hjust = -0.1, size = 4.2) + scale_x_continuous(expand = expansion(mult = c(0,
+  0.32))) + labs(title = "Earlier results under a 10% review limit", subtitle = "4,412 of 44,128 reserved records reviewed per method; 1,793 diagnoses in total",
+  x = "Recorded diagnoses found", y = NULL)
+```
+
+```{r q1-plot-scores, fig.height=5}
+ggplot(s$retained$histogram, aes(Score, Share, fill = Group)) + geom_col(position = "identity",
+  width = 0.0018, alpha = 0.6) + geom_vline(xintercept = retain80$Threshold, linetype = "dashed",
+  colour = "#445762") + scale_y_continuous(labels = scales::label_percent(accuracy = 1)) +
+  scale_fill_manual(values = c(`No recorded diagnosis` = "#718b98", `Recorded diagnosis` = "#c47745")) +
+  labs(title = "The score distributions overlap substantially", subtitle = "Each diagnosis group is normalized separately; dashed line = retained 80% tuning cutoff",
+    x = "Model output score", y = "Share within diagnosis group")
+```
+
+## 10. Interpreting the retained target
+
+At the retained 80% target, this run finds **`r fmt(retain80$TP)` of `r fmt(retain80$Positive)` diagnoses (`r pct(retain80$Recall)`)** and produces **`r fmt(retain80$FP)` false alarms**. It flags **`r pct(retain80$Flag_rate)`** of the validation records. At the 99% target it finds **`r pct(target99$Recall)`** but flags **`r pct(target99$Flag_rate)`** of all records. That adds **`r fmt(extra_cases99)` diagnoses and `r fmt(extra_false99)` false alarms**. We keep **80% as the main project target** because the 99% target flags almost everyone and provides little prioritization.
+
+These records were examined earlier in the project, and the decision to retain this model followed those comparisons. They are exploratory findings, not independent clinical validation. The observed detection rate does not guarantee at least 80% on new records. Retaining 12 inputs also does not mean that each input adds useful information independently.
+
+```{r q1-save-session-information}
+writeLines(capture.output(sessionInfo()), file.path(results_dir, "sessionInfo.txt"))
+sessionInfo()
+```
+
+
+
+## Data descriptions used in the final paper
+
+This section calculates the descriptive table and smoking figure directly from the data. The file presents each row as an individual record, but its collection process and whether it represents a real clinical cohort have not been verified. The percentages describe this file, not the general population.
+
+```{r q1-data-source-checks}
+# The complete Question 1 analysis above has already imported raw.
+q1_data_count <- function(x) {
+  formatC(x, format = "f", digits = 0, big.mark = ",")
+}
+q1_data_percent <- function(x, digits = 1) {
+  paste0(formatC(100 * x, format = "f", digits = digits), "%")
+}
+q1_data_range_mean <- function(x) {
+  paste0(min(x, na.rm = TRUE), " to ", max(x, na.rm = TRUE),
+         "; mean ", formatC(mean(x, na.rm = TRUE), format = "f", digits = 1))
+}
+
+q1_data_diagnosed <- raw %>%
+  filter(Lung_Cancer_Diagnosis == "Yes")
+q1_data_n <- nrow(raw)
+q1_data_diagnosis_rate <- mean(raw$Lung_Cancer_Diagnosis == "Yes")
+q1_data_invalid_duration <- sum(raw$Years_of_Smoking > raw$Age)
+q1_data_nonid <- raw %>% select(-ID)
+q1_data_repeated_extra <- sum(duplicated(q1_data_nonid))
+q1_data_repeated_records <- sum(
+  duplicated(q1_data_nonid) | duplicated(q1_data_nonid, fromLast = TRUE)
+)
+q1_data_context <- raw %>%
+  group_by(Country) %>%
+  summarise(
+    Healthcare_categories = n_distinct(Healthcare_Access),
+    Development_categories = n_distinct(Developed_or_Developing),
+    .groups = "drop"
+  )
+
+# Reconstruct the same original development split used for Question 2.
+# with_seed keeps this descriptive check from changing later random draws.
+q1_data_q2 <- withr::with_seed(32021, {
+  split_data <- raw %>%
+    mutate(Diagnosis = factor(Lung_Cancer_Diagnosis, levels = c("No", "Yes")))
+  split <- rsample::initial_split(
+    split_data, prop = .80, strata = Diagnosis, pool = .01
+  )
+  rsample::training(split) %>% filter(Diagnosis == "Yes")
+})
+q1_data_q2_no <- sum(q1_data_q2$Early_Detection == "No")
+q1_data_q2_yes <- sum(q1_data_q2$Early_Detection == "Yes")
+
+stopifnot(
+  !anyDuplicated(raw$ID),
+  all(raw$Lung_Cancer_Diagnosis %in% c("No", "Yes")),
+  all(q1_data_q2$Early_Detection %in% c("No", "Yes")),
+  all(q1_data_context$Healthcare_categories == 1L),
+  all(q1_data_context$Development_categories == 1L)
+)
+```
+
+The dataset contains **`r q1_data_count(q1_data_n)` records**, **`r ncol(raw)` columns**, and **`r dplyr::n_distinct(raw$Country)` countries**. There are **`r q1_data_count(nrow(q1_data_diagnosed))` recorded diagnoses (`r q1_data_percent(q1_data_diagnosis_rate, 2)`)**. The file has `r sum(is.na(raw))` missing entries before cleaning. There are `r q1_data_count(q1_data_repeated_extra)` additional repeated profiles after their first occurrences, involving `r q1_data_count(q1_data_repeated_records)` records with identical non-ID measurements. Matching profiles do not establish that the same person appears twice.
+
+```{r q1-data-variable-table}
+# Variable roles describe the project design; every numerical summary below
+# is calculated from the supplied file. The pack-year proxy has no single
+# globally imputed summary because its replacement values depend on each fit.
+q1_data_dictionary <- tibble::tribble(
+  ~Variable, ~`Used in`, ~Type, ~`What it records`,
+  "Lung_Cancer_Diagnosis", "Q1 response; Q2 eligibility", "Binary",
+  "Recorded diagnosis; Q1 codes Yes = 1 and No = 0",
+  "Early_Detection", "Q2 response; excluded from Q1", "Binary",
+  "Recorded early-detection flag among diagnosed records; Q2 codes No = 1 and Yes = 0",
+  "Smoker", "Q1 benchmark; both full models", "Binary",
+  "Recorded smoking status",
+  "Age", "Both full models", "Numeric", "Age in years",
+  "Gender", "Both full models", "Binary", "Female or Male",
+  "Cigarettes_per_Day", "Both full models", "Numeric", "Cigarettes smoked per day",
+  "Years_of_Smoking", "Both full models use the cleaned version", "Numeric",
+  "Raw smoking duration; modeled as Smoking_years_clean after training-only replacement",
+  "Pack-year proxy", "Both full models", "Numeric (derived)",
+  "Cigarettes per day / 20 × cleaned smoking years",
+  "Passive_Smoker", "Both full models", "Binary", "Secondhand smoke exposure",
+  "Family_History", "Both full models", "Binary", "Family history of lung cancer",
+  "Air_Pollution_Exposure", "Both full models", "Categorical", "Low, Medium, or High",
+  "Occupational_Exposure", "Both full models", "Binary", "Workplace exposure",
+  "Indoor_Pollution", "Both full models", "Binary", "Indoor air pollution",
+  "Country", "Q1 retained input; Q2 grouping only", "Categorical",
+  "Country label; Q2 holds whole countries out of training",
+  "Healthcare_Access", "Q1 alternatives; Q2 benchmark and full models", "Binary",
+  "Good or Poor, fixed within each country",
+  "Developed_or_Developing", "Q1 alternative comparisons only", "Binary",
+  "Developed or Developing, fixed within each country"
+)
+
+q1_data_summary_values <- c(
+  Lung_Cancer_Diagnosis = paste0(
+    q1_data_count(nrow(q1_data_diagnosed)), " Yes (",
+    q1_data_percent(q1_data_diagnosis_rate, 2), ")"
+  ),
+  Early_Detection = paste0(
+    q1_data_count(sum(q1_data_diagnosed$Early_Detection == "No")), " No of ",
+    q1_data_count(nrow(q1_data_diagnosed)), " diagnosed records (",
+    q1_data_percent(mean(q1_data_diagnosed$Early_Detection == "No"), 2), ")"
+  ),
+  Smoker = paste0(q1_data_count(sum(raw$Smoker == "Yes")), " Yes (",
+                  q1_data_percent(mean(raw$Smoker == "Yes"), 2), ")"),
+  Age = q1_data_range_mean(raw$Age),
+  Gender = paste(q1_data_percent(mean(raw$Gender == "Female")), "Female"),
+  Cigarettes_per_Day = q1_data_range_mean(raw$Cigarettes_per_Day),
+  Years_of_Smoking = paste0("Raw: ", q1_data_range_mean(raw$Years_of_Smoking)),
+  `Pack-year proxy` = "Calculated within each fitting sample after duration cleaning",
+  Passive_Smoker = paste(q1_data_percent(mean(raw$Passive_Smoker == "Yes")), "Yes"),
+  Family_History = paste(q1_data_percent(mean(raw$Family_History == "Yes")), "Yes"),
+  Air_Pollution_Exposure = paste(
+    q1_data_percent(mean(raw$Air_Pollution_Exposure == "Medium")), "Medium"
+  ),
+  Occupational_Exposure = paste(
+    q1_data_percent(mean(raw$Occupational_Exposure == "Yes")), "Yes"
+  ),
+  Indoor_Pollution = paste(q1_data_percent(mean(raw$Indoor_Pollution == "Yes")), "Yes"),
+  Country = paste(dplyr::n_distinct(raw$Country), "countries"),
+  Healthcare_Access = paste(q1_data_percent(mean(raw$Healthcare_Access == "Poor")), "Poor"),
+  Developed_or_Developing = paste(
+    q1_data_percent(mean(raw$Developed_or_Developing == "Developing")), "Developing"
+  )
+)
+q1_data_table <- q1_data_dictionary %>%
+  mutate(`Summary in our data` = unname(q1_data_summary_values[Variable]))
+
+knitr::kable(
+  q1_data_table, row.names = FALSE,
+  caption = paste0(
+    "Table 1. Variables and their roles in Questions 1 and 2. Numerical summaries describe all ",
+    q1_data_count(q1_data_n), " records unless another population is stated. ",
+    "Smoking-duration summaries use the raw field; the models use its cleaned version."
+  )
+)
+```
+
+**Question 1 includes records with and without a diagnosis.** It predicts the recorded diagnosis label, with Yes as 1 and No as 0. Its 12 retained inputs are age, gender, smoking status, cigarettes per day, cleaned smoking duration, passive smoking, family history, air pollution, occupational exposure, indoor pollution, a pack-year proxy, and country. Smoking status alone is the simple comparison.
+
+**Question 2 uses `r q1_data_count(nrow(q1_data_q2))` diagnosed development records:** `r q1_data_count(q1_data_q2_no)` have Early_Detection = No and `r q1_data_count(q1_data_q2_yes)` have Yes. No is coded 1 and means not flagged as detected early; it does not establish a delayed diagnosis or an advanced cancer stage. The full Q2 models replace Q1's country input with Healthcare_Access, leaving 12 inputs. Healthcare access alone is the simple comparison. Country defines the groups held out during evaluation, and both healthcare access and development status are constant within each country. Healthcare access therefore describes country context, not a separately measured barrier for each individual.
+
+There are **`r q1_data_count(q1_data_invalid_duration)` smoking durations greater than age**. Both analyses mark these values missing and replace them using the median valid duration among smokers in the applicable fitting sample. Recorded nonsmokers retain zero durations. The pack-year proxy is cigarettes per day divided by 20, multiplied by cleaned smoking years. Cleaning, scaling, and principal components are learned using fitting records only. Q1 excludes Early_Detection and variables that reveal diagnosis or have uncertain timing. Q2 excludes stage, treatment, subtype, follow-up years, and mortality, keeping its comparison focused on the listed individual characteristics and healthcare access.
+
+```{r q1-data-smoking-figure, fig.height=4.8, fig.cap="Figure 1. Recorded diagnosis rates by smoking status in the full file. The dashed line shows the overall diagnosis rate. These are sample proportions, not estimates of future risk."}
+q1_data_smoking <- raw %>%
+  group_by(Smoker) %>%
+  summarise(
+    Records = n(),
+    Diagnoses = sum(Lung_Cancer_Diagnosis == "Yes"),
+    Diagnosis_rate = mean(Lung_Cancer_Diagnosis == "Yes"),
+    .groups = "drop"
+  ) %>%
+  mutate(Smoking_group = factor(
+    Smoker, levels = c("No", "Yes"),
+    labels = c("Recorded nonsmoker", "Recorded smoker")
+  ))
+
+ggplot(q1_data_smoking, aes(Smoking_group, Diagnosis_rate, fill = Smoking_group)) +
+  geom_col(width = .58) +
+  geom_hline(yintercept = q1_data_diagnosis_rate, linetype = "dashed", colour = "grey35") +
+  geom_text(aes(label = q1_data_percent(Diagnosis_rate, 2)), vjust = -.4, size = 4) +
+  scale_fill_manual(values = c("Recorded nonsmoker" = "#F8766D", "Recorded smoker" = "#00BFC4")) +
+  scale_y_continuous(labels = scales::label_percent(accuracy = 1),
+                     expand = expansion(mult = c(0, .15))) +
+  labs(title = "Recorded diagnoses are more common among smokers",
+       subtitle = paste0("Overall diagnosis rate: ", q1_data_percent(q1_data_diagnosis_rate, 2)),
+       x = NULL, y = "Share with a recorded diagnosis") +
+  theme_minimal(base_size = 12) +
+  theme(legend.position = "none", panel.grid.minor = element_blank())
+```
+
+Recorded diagnosis rates are `r q1_data_percent(q1_data_smoking$Diagnosis_rate[q1_data_smoking$Smoker == "Yes"], 2)` among smokers and `r q1_data_percent(q1_data_smoking$Diagnosis_rate[q1_data_smoking$Smoker == "No"], 2)` among recorded nonsmokers. The No smoking label does not tell us whether someone smoked in the past. This difference makes smoking a useful starting point for Q1, while the low diagnosis rate explains why high overall accuracy can hide poor detection. Q2 has a different outcome and balance: `r q1_data_percent(q1_data_q2_no / nrow(q1_data_q2))` have a No early-detection flag. Q2 compares classifications at a fixed 0.5 cutoff; it does not use Q1's 80% diagnosis-detection target.
+
+
+
+# Question 1: additional comparison measures used in the paper
+
+This section uses the predictions and counts calculated above. It adds the five comparison measures used in class: accuracy, sensitivity (also called recall), specificity, precision, and ROC AUC. A recorded diagnosis of **Yes** is the positive outcome. No models are fitted again and no cutoffs are changed here.
+
+The comparisons have different purposes. The earlier five-fold experiment used a 10% review limit. The later model-family table summarizes tuning results at an 80% target. The validation tables use the previously selected policies. Keeping these tables separate prevents a tuning result from being presented as an independent validation result.
+
+```{r q1-extra-functions}
+q1_extra_metrics <- function(d) {
+  counts <- c("TP", "FP", "FN", "TN", "N", "Positive")
+  ok <- complete.cases(d[, counts])
+  stopifnot(all(d$TP[ok] + d$FP[ok] + d$FN[ok] + d$TN[ok] == d$N[ok]),
+            all(d$TP[ok] + d$FN[ok] == d$Positive[ok]))
+  d %>% mutate(
+    Accuracy = (TP + TN) / N,
+    Sensitivity = TP / (TP + FN),
+    Specificity = TN / (TN + FP),
+    Precision = if_else(TP + FP > 0, TP / (TP + FP), NA_real_)
+  )
+}
+q1_extra_pct <- function(x) ifelse(is.na(x), "—", sprintf("%.1f%%", 100 * x))
+q1_extra_auc_text <- function(x) ifelse(is.na(x), "—", sprintf("%.3f", x))
+q1_extra_family_names <- c(
+  "Intercept" = "Constant-score / random-order benchmark",
+  "Smoking baseline" = "Smoking-only logistic regression",
+  "Logistic" = "Ordinary logistic regression", "Ridge" = "Ridge logistic regression",
+  "Lasso" = "Lasso logistic regression", "Elastic net" = "Elastic-net logistic regression",
+  "LDA" = "Linear discriminant analysis", "QDA" = "Quadratic discriminant analysis",
+  "Decision tree" = "Decision tree", "Bagging" = "Bagging",
+  "Random forest" = "Random forest", "Boosted trees" = "Boosted trees",
+  "Linear SVM" = "Linear SVM", "Polynomial SVM" = "Polynomial SVM",
+  "RBF SVM" = "Radial SVM", "Neural network" = "Neural network",
+  "kNN" = "Nearest neighbors", "PCA logistic" = "PCA + logistic regression"
+)
+q1_extra_family_label <- function(x) {
+  label <- unname(q1_extra_family_names[x])
+  ifelse(is.na(label), x, label)
+}
+q1_extra_strategy_names <- c(
+  "Natural" = "Original class balance", "Upsample 1:1" = "Upsampling 1:1",
+  "Downsample 1:1" = "Downsampling 1:1", "Downsample 4:1" = "Downsampling 4:1",
+  "Class weights" = "Class weights"
+)
+q1_extra_strategy_label <- function(x) {
+  label <- unname(q1_extra_strategy_names[x])
+  ifelse(is.na(label), x, label)
+}
+q1_extra_display_metrics <- function(d) {
+  d %>% transmute(
+    Model = Comparison, Accuracy = q1_extra_pct(Accuracy),
+    `Sensitivity (recall)` = q1_extra_pct(Sensitivity),
+    Specificity = q1_extra_pct(Specificity), Precision = q1_extra_pct(Precision),
+    `ROC AUC` = q1_extra_auc_text(ROC_AUC)
+  )
+}
+```
+
+## Check the validation predictions and calculate ROC AUC
+
+ROC AUC measures whether the model tends to give higher scores to records with a diagnosis. A value of 0.5 represents chance ranking. Unlike accuracy or sensitivity, AUC does not depend on one chosen cutoff. We calculate it from the original predicted probabilities, with **Yes** explicitly set as the positive class. For the smoking-priority benchmark, random tie-breaking determines which records are flagged, but its AUC uses the original tied smoking probabilities.
+
+The checks below independently rebuild every saved validation confusion table from the record-level predictions and its fixed cutoff. They also check the four detection targets for the retained model.
+
+```{r q1-extra-validation-auc}
+q1_extra_sources <- list(
+  Sampling = list(predictions = sampling_results$Predictions,
+                  policies = s$sampling$validation, probability = "Raw_probability"),
+  Predictors = list(predictions = predictor_results$Predictions,
+                    policies = s$predictors$validation, probability = "Probability")
+)
+q1_extra_auc_rows <- list()
+q1_extra_count_rows <- list()
+for (experiment in names(q1_extra_sources)) {
+  source_data <- q1_extra_sources[[experiment]]
+  predictions <- as.data.frame(source_data$predictions)
+  policies <- as.data.frame(source_data$policies)
+  stopifnot(setequal(unique(predictions$ID), unique(policies$ID)))
+  for (id in sort(unique(predictions$ID))) {
+    d <- predictions[predictions$ID == id, , drop = FALSE]
+    stopifnot(!anyDuplicated(d$Record_ID), !anyNA(d$Truth),
+              all(d$Truth %in% c(0L, 1L)), all(is.finite(d$Score)),
+              all(is.finite(d[[source_data$probability]])))
+    truth <- factor(ifelse(d$Truth == 1L, "Yes", "No"), levels = c("No", "Yes"))
+    label <- if (experiment == "Sampling") {
+      paste(unique(d$Family), unique(d$Strategy), sep = "; ")
+    } else unique(d$Label)
+    q1_extra_auc_rows[[paste(experiment, id)]] <- tibble(
+      Experiment = experiment, ID = id, Label = label,
+      N = nrow(d), Positive = sum(d$Truth), Negative = sum(d$Truth == 0L),
+      ROC_AUC = yardstick::roc_auc_vec(truth, d[[source_data$probability]],
+                                      event_level = "second"),
+      ROC_AUC_policy_score = yardstick::roc_auc_vec(truth, d$Score,
+                                                   event_level = "second"),
+      Probability_column = source_data$probability, Event = "Yes / Truth = 1"
+    )
+    id_policies <- policies[policies$ID == id, , drop = FALSE]
+    for (i in seq_len(nrow(id_policies))) {
+      policy <- id_policies[i, ]
+      flagged <- d$Score >= policy$Threshold
+      actual <- c(TP = sum(flagged & d$Truth == 1L),
+                  FP = sum(flagged & d$Truth == 0L),
+                  FN = sum(!flagged & d$Truth == 1L),
+                  TN = sum(!flagged & d$Truth == 0L), Flagged = sum(flagged))
+      stopifnot(nrow(d) == policy$N, sum(d$Truth) == policy$Positive,
+                identical(as.numeric(actual), as.numeric(policy[, names(actual)])))
+      q1_extra_count_rows[[paste(experiment, id, policy$Target)]] <- bind_cols(
+        tibble(Experiment = experiment, ID = id, Target = policy$Target,
+               Counts_match_report = TRUE), as_tibble_row(actual)
+      )
+    }
+  }
+}
+q1_extra_validation_auc <- bind_rows(q1_extra_auc_rows)
+q1_extra_count_checks <- bind_rows(q1_extra_count_rows)
+q1_extra_validation_metrics <- bind_rows(
+  mutate(s$sampling$validation, Experiment = "Sampling"),
+  mutate(s$predictors$validation, Experiment = "Predictors")
+) %>% q1_extra_metrics() %>%
+  left_join(select(q1_extra_validation_auc, Experiment, ID, ROC_AUC),
+            by = c("Experiment", "ID"))
+stopifnot(all(is.finite(q1_extra_validation_metrics$ROC_AUC)))
+
+q1_extra_retained_predictions <- sampling_results$Predictions %>%
+  filter(ID == "R004") %>% arrange(Record_ID)
+q1_extra_predictor_reference <- predictor_results$Predictions %>%
+  filter(ID == "P01") %>% arrange(Record_ID)
+stopifnot(identical(q1_extra_retained_predictions$Record_ID,
+                    q1_extra_predictor_reference$Record_ID),
+          identical(q1_extra_retained_predictions$Truth,
+                    q1_extra_predictor_reference$Truth),
+          isTRUE(all.equal(q1_extra_retained_predictions$Score,
+                           q1_extra_predictor_reference$Score, tolerance = 1e-10)))
+q1_extra_target_checks <- map_dfr(seq_len(nrow(s$threshold_comparison)), function(i) {
+  policy <- s$threshold_comparison[i, ]
+  d <- q1_extra_retained_predictions
+  flag <- d$Score >= policy$Threshold
+  counts <- c(TP = sum(flag & d$Truth == 1L), FP = sum(flag & d$Truth == 0L),
+              FN = sum(!flag & d$Truth == 1L), TN = sum(!flag & d$Truth == 0L),
+              Flagged = sum(flag))
+  stopifnot(identical(as.numeric(counts), as.numeric(policy[, names(counts)])))
+  bind_cols(tibble(Target = policy$Target, Counts_match_report = TRUE),
+            as_tibble_row(counts))
+})
+cat(nrow(q1_extra_count_checks), "validation policies and",
+    nrow(q1_extra_target_checks), "retained-model targets passed the count checks.\n")
+```
+
+## Earlier class-model comparison: 10% review limit
+
+This table includes every model family attempted in the earlier experiment. Its classification measures combine the confusion counts from the five held-out folds. AUC remains the fold-size-weighted average used in the original analysis. Settings were selected within each family using development results; these are not results at the later 80% target. An unavailable or unsuccessful fit remains in the table with missing performance values. A fresh run may complete models that could not run in the earlier environment.
+
+```{r q1-extra-historical-table}
+q1_extra_historical_metrics <- s$original$registry %>% count(Family, name = "Settings") %>%
+  left_join(s$original$families, by = "Family") %>%
+  mutate(TP = Cases_10, FP = Noncases_10, FN = Positive - Cases_10,
+         TN = N - Positive - Noncases_10) %>% q1_extra_metrics() %>%
+  mutate(Comparison = q1_extra_family_label(Family),
+         Run_status = case_when(
+           is.na(Config_ID) ~ "No setting completed all folds; see fitting diagnostics",
+           Selection_eligible %in% TRUE ~ "Eligible setting available",
+           TRUE ~ "Excluded from selection by fitting diagnostics"
+         ))
+q1_extra_historical_table <- q1_extra_display_metrics(q1_extra_historical_metrics) %>%
+  mutate(`Run status` = q1_extra_historical_metrics$Run_status)
+knitr::kable(q1_extra_historical_table,
+  caption = "All attempted historical approaches: five-fold development comparison with a 10% review limit.")
+```
+
+## Later model-family comparison: 80% tuning target
+
+This table summarizes the smallest false-alarm count observed within each of the four model families at the 80% tuning target. Ties are resolved by higher tuning AUC and then configuration ID. These are tuning results, which helped compare settings, so they are not an independent performance check. The sampling experiment originally selected one candidate per training strategy at an **85%** tuning target. This later summary does not replace that selection rule.
+
+```{r q1-extra-family-tuning-table}
+q1_extra_best80 <- s$sampling$tuning %>%
+  filter(Target == .8, Family %in% c("Logistic", "Lasso", "Random forest", "Boosted trees"),
+         ID %in% s$sampling$status$ID[s$sampling$status$Status == "ok"], Recall >= .8) %>%
+  group_by(Family) %>% arrange(FP, desc(AUC), ID, .by_group = TRUE) %>%
+  slice_head(n = 1) %>% ungroup() %>% arrange(FP)
+q1_extra_family_tuning <- bind_rows(
+  s$sampling$tuning %>% filter(Target == .8, ID == "R004") %>%
+    mutate(Role = "Retained model"),
+  q1_extra_best80 %>% mutate(Role = "Best observed within family")
+) %>%
+  left_join(select(s$sampling$registry, ID, Penalty, Min_n, Mtry, Depth), by = "ID") %>%
+  q1_extra_metrics() %>% mutate(
+    Comparison = if_else(Role == "Retained model", "Retained: 12-input logistic",
+                          q1_extra_family_label(Family)), ROC_AUC = AUC
+  )
+q1_extra_family_table <- q1_extra_display_metrics(q1_extra_family_tuning) %>%
+  mutate(`Training balance` = q1_extra_strategy_label(q1_extra_family_tuning$Strategy),
+         .after = Model)
+knitr::kable(q1_extra_family_table,
+  caption = "Retained model and best observed setting per family at 80% recall on the tuning records.")
+```
+
+## Main validation comparison and detection targets
+
+The main comparison below uses the selected sampling-strategy candidates, the retained model, the smoking-priority benchmark, the selected predictor candidate, and the candidate without direct smoking-history inputs. Model names are taken from the actual fitted configuration. Only candidates evaluated on validation records appear here. The original completed analysis selected logistic variants from the sampling study; it did not produce validation results for all lasso, random-forest, or boosting settings.
+
+```{r q1-extra-main-policy-tables}
+q1_extra_sampling_labels <- s$sampling$registry %>% transmute(
+  ID, Comparison = case_when(
+    ID == "R004" ~ "Retained: 12-input logistic, original balance",
+    ID == "R002" ~ "Smoking priority + random ties",
+    TRUE ~ paste(q1_extra_family_label(Family), q1_extra_strategy_label(Strategy), sep = "; ")
+  )
+)
+q1_extra_predictor_labels <- s$predictors$registry %>% transmute(
+  ID, Comparison = case_when(
+    ID == "P20" ~ "Remove direct smoking-history variables",
+    ID == "P05" ~ "Logistic regression without country", TRUE ~ Label
+  )
+)
+q1_extra_main_metrics <- bind_rows(
+  q1_extra_validation_metrics %>%
+    filter(Experiment == "Sampling", Target == .8,
+           ID %in% unique(c("R004", s$sampling$selected_ids, "R002"))) %>%
+    left_join(q1_extra_sampling_labels, by = "ID"),
+  q1_extra_validation_metrics %>%
+    filter(Experiment == "Predictors", Target == .8,
+           ID %in% unique(c(s$predictors$winner_id, "P20"))) %>%
+    left_join(q1_extra_predictor_labels, by = "ID")
+)
+knitr::kable(q1_extra_display_metrics(q1_extra_main_metrics),
+  caption = "Selected policies at their saved 80% tuning cutoffs, evaluated on validation records.")
+
+q1_extra_workload_table <- q1_extra_main_metrics %>% transmute(
+  Model = Comparison, `Diagnoses found` = TP, `Diagnoses missed` = FN,
+  `False alarms` = FP, `Records flagged` = Flagged,
+  `Share flagged` = q1_extra_pct(Flag_rate)
+)
+knitr::kable(q1_extra_workload_table,
+  caption = "The review workload behind the validation comparison.")
+
+q1_extra_retained_auc <- q1_extra_validation_auc %>%
+  filter(Experiment == "Sampling", ID == "R004") %>% pull(ROC_AUC)
+stopifnot(length(q1_extra_retained_auc) == 1L)
+q1_extra_target_metrics <- s$threshold_comparison %>% q1_extra_metrics() %>%
+  mutate(ROC_AUC = q1_extra_retained_auc)
+q1_extra_target_table <- q1_extra_target_metrics %>% transmute(
+  `Tuning target` = q1_extra_pct(Target), `Actual recall` = q1_extra_pct(Sensitivity),
+  `Diagnoses found` = TP, `Diagnoses missed` = FN, `False alarms` = FP,
+  `Share flagged` = q1_extra_pct(Flag_rate), Accuracy = q1_extra_pct(Accuracy),
+  Specificity = q1_extra_pct(Specificity), Precision = q1_extra_pct(Precision),
+  `ROC AUC` = q1_extra_auc_text(ROC_AUC)
+)
+knitr::kable(q1_extra_target_table,
+  caption = "The same retained model at 80%, 90%, 95%, and 99% tuning targets. AUC is unchanged because the fitted scores are unchanged.")
+```
+
+Accuracy is the percentage of all records classified correctly. Sensitivity is the share of diagnoses found. Specificity is the share of records without a diagnosis that are correctly left unflagged. Precision is the share of flags carrying a diagnosis. Because diagnoses are uncommon here, a rule that labels everyone No can have high accuracy while finding no diagnoses. These measures should therefore be read together with the workload counts.
+
+## Save the additional paper tables
+
+The CSV files below come from the current run. They contain numeric values before display rounding and can be checked against the paper tables. Changes in package versions or newly available model packages may change fresh-run results; the code does not force historical winners or failure statuses.
+
+```{r q1-extra-save-tables}
+q1_extra_exports <- list(
+  validation_auc = q1_extra_validation_auc,
+  validation_count_checks = q1_extra_count_checks,
+  target_count_checks = q1_extra_target_checks,
+  all_validation_metrics = q1_extra_validation_metrics,
+  class_metrics_historical = q1_extra_historical_metrics,
+  historical_family_performance = q1_extra_historical_table,
+  sampling_family_tuning_80 = q1_extra_family_tuning,
+  class_metrics_validation = q1_extra_main_metrics,
+  main_policy_workload = q1_extra_workload_table,
+  recall_target_comparison_metrics = q1_extra_target_metrics
+)
+for (name in names(q1_extra_exports)) {
+  readr::write_csv(q1_extra_exports[[name]], file.path(results_dir, paste0(name, ".csv")))
+}
+```
+
+
+# Question 2: recorded early-detection flag
+
+This question uses only diagnosed development records. The healthcare-access-only logistic model is the main benchmark. The 16 class-model families use the same 12 fields: age, gender, smoking status, cigarettes per day, cleaned smoking duration, the smoking-exposure proxy, family history, passive smoking, air pollution, occupational exposure, indoor pollution, and healthcare access. Country itself is held out for assessment and is not an input. Stage, treatment, follow-up, mortality, subtype, and diagnosis-derived fields are excluded.
+
+Q2 uses probability accuracy to select settings and a fixed 0.5 cutoff to classify flags. It does **not** use Q1's 80% diagnosis-detection target. The No flag is a recorded label; its meaning and timing have not been independently verified, and it should not be equated with a documented delay in diagnosis. Healthcare access is constant within each country in this file.
+
+## Data preparation and validation folds
+
+The outcome is coded 1 when the recorded early-detection flag is No. All models use diagnosed development records only. The main design holds whole countries out at both the outer assessment and inner selection steps. The secondary design splits individual records randomly. Every transformation learns from the applicable fitting records.
+
+```{r q2-functions-1}
+ed_fields <- function() c("Age","Gender","Smoker","Cigarettes_per_Day",
+  "Smoking_years_clean","Pack_years_proxy","Family_History","Passive_Smoker",
+  "Air_Pollution_Exposure","Occupational_Exposure","Indoor_Pollution","Healthcare_Access")
+
+ed_country_folds <- function(d,v,seed) {
+  set.seed(seed)
+  mapping <- d %>% distinct(Country,Healthcare_Access) %>% group_by(Healthcare_Access) %>%
+    mutate(Fold=sample(rep(seq_len(v),length.out=n()))) %>% ungroup()
+  lapply(seq_len(v),function(i) list(train=d %>% filter(!Country %in% mapping$Country[mapping$Fold==i]),
+                                    assessment=d %>% filter(Country %in% mapping$Country[mapping$Fold==i])))
+}
+
+ed_random_folds <- function(d,v,seed) {
+  set.seed(seed)
+  folds <- vfold_cv(d,v=v,strata=Response)
+  lapply(seq_len(v),function(i) list(train=analysis(folds$splits[[i]]),assessment=assessment(folds$splits[[i]])))
+}
+
+ed_pair <- function(train,assessment,fields) {
+  median_years <- median(train$Smoking_years_clean[train$Smoker=="Yes"],na.rm=TRUE)
+  clean <- function(d) d %>% mutate(
+    Smoking_years_clean=if_else(Smoker=="Yes" & is.na(Smoking_years_clean),median_years,Smoking_years_clean),
+    Pack_years_proxy=Cigarettes_per_Day/20*Smoking_years_clean) %>% select(Response,all_of(fields))
+  tr <- clean(train); va <- clean(assessment)
+  rec <- recipe(Response~.,data=tr) %>% step_unknown(all_nominal_predictors()) %>%
+    step_novel(all_nominal_predictors()) %>% step_dummy(all_nominal_predictors()) %>%
+    step_zv(all_predictors()) %>% step_lincomb(all_numeric_predictors()) %>% step_normalize(all_numeric_predictors())
+  trained <- prep(rec,training=tr)
+  list(train=bake(trained,new_data=NULL),assessment=bake(trained,new_data=va),
+       ids=assessment$Record_ID,train_ids=train$Record_ID,country=assessment$Country,
+       train_country=train$Country,median_years=median_years)
+}
+
+prepare_early_detection <- function(data_file="lung_cancer_prediction_dataset.csv",out_dir="results") {
+  dir.create(out_dir,recursive=TRUE,showWarnings=FALSE)
+  RNGkind("Mersenne-Twister","Inversion","Rejection")
+  raw <- read_csv(data_file,show_col_types=FALSE) %>%
+    mutate(Diagnosis=factor(Lung_Cancer_Diagnosis,levels=c("No","Yes")))
+  set.seed(32021)
+  development <- training(initial_split(raw,prop=.8,strata=Diagnosis,pool=.01)) %>% filter(Diagnosis=="Yes")
+  stopifnot(nrow(development)==7168L,!anyDuplicated(development$ID),all(development$Early_Detection %in% c("Yes","No")))
+  development <- development %>% mutate(Record_ID=ID,
+    Response=factor(if_else(Early_Detection=="No","Not_flagged_early","Flagged_early"),
+                    levels=c("Flagged_early","Not_flagged_early")),
+    Smoking_years_clean=if_else(Years_of_Smoking>Age,NA_real_,as.numeric(Years_of_Smoking)))
+  stopifnot(sum(development$Response=="Not_flagged_early")==5114L)
+  schemes <- c("Country-held-out","Random-fold")
+  pairs <- list(); memberships <- list(); audits <- list()
+  for(s in seq_along(schemes)) {
+    scheme <- schemes[s]
+    split_function <- if(s==1) ed_country_folds else ed_random_folds
+    outer <- split_function(development,5,20261220L+s)
+    for(o in 1:5) {
+      tr <- outer[[o]]$train; va <- outer[[o]]$assessment
+      inner <- split_function(tr,3,20262000L+s*100L+o)
+      for(i in 0:3) {
+        fitting <- if(i==0L) tr else inner[[i]]$train
+        assess <- if(i==0L) va else inner[[i]]$assessment
+        stopifnot(!any(fitting$Record_ID %in% assess$Record_ID))
+        if(i>0) stopifnot(!any(c(fitting$Record_ID,assess$Record_ID) %in% va$Record_ID))
+        if(s==1L) stopifnot(!any(fitting$Country %in% assess$Country))
+        memberships[[length(memberships)+1L]] <- tibble(Scheme=scheme,Outer=o,Inner=i,Record_ID=assess$Record_ID,
+          Country=assess$Country,Healthcare_Access=assess$Healthcare_Access,Early_Detection=assess$Early_Detection,
+          Role=if_else(i==0L,"Outer assessment","Inner assessment"))
+        for(group in c("Full","Access")) {
+          fields <- if(group=="Full") ed_fields() else "Healthcare_Access"
+          pair <- ed_pair(fitting,assess,fields)
+          key <- paste(scheme,o,i,group,sep="|");pairs[[key]] <- pair
+          audits[[length(audits)+1L]] <- tibble(Scheme=scheme,Outer=o,Inner=i,Group=group,
+            Train_n=nrow(fitting),Assessment_n=nrow(assess),Encoded_inputs=ncol(pair$train)-1L,
+            Train_countries=n_distinct(fitting$Country),Assessment_countries=n_distinct(assess$Country),
+            Median_smoking_years=pair$median_years,Invalid_training_duration=sum(is.na(fitting$Smoking_years_clean)))
+        }
+      }
+    }
+  }
+  write_csv(development %>% count(Healthcare_Access,Early_Detection,name="N"),file.path(out_dir,"access_counts.csv"))
+  write_csv(development %>% count(Response,Early_Detection,name="N"),file.path(out_dir,"response_counts.csv"))
+  write_csv(development %>% count(Country,Healthcare_Access,Early_Detection,name="N"),file.path(out_dir,"country_counts.csv"))
+  write_csv(tibble(Field=ed_fields()),file.path(out_dir,"predictors.csv"))
+  write_csv(bind_rows(memberships),file.path(out_dir,"fold_membership.csv"))
+  write_csv(bind_rows(audits),file.path(out_dir,"preprocessing_audit.csv"))
+  write_csv(select(ed_registry(),-Settings),file.path(out_dir,"candidate_registry.csv"))
+  saveRDS(list(pairs=pairs,registry=ed_registry(),schemes=schemes),file.path(out_dir,"prepared.rds"))
+  invisible(TRUE)
+}
+```
+
+## Class models and settings
+
+The registry specifies 41 settings across 16 classification families. Each full model uses the same 12 fields. Logistic regression using healthcare-access category alone is a separate benchmark, along with predicting the fitting-sample prevalence. The specification functions follow the class parsnip and workflow pattern.
+
+```{r q2-functions-2}
+ed_registry <- function() {
+  settings <- list()
+  add <- function(model, args = list(), lesson) {
+    settings[[length(settings) + 1L]] <<- list(Model = model, Args = args, Lesson = lesson)
+  }
+  add("Logistic regression", lesson = "13")
+  for (model in c("Ridge", "Lasso", "Elastic net")) {
+    for (penalty in c(1, .01, .0001)) add(model, list(penalty = penalty), "12/13")
+  }
+  add("LDA", lesson = "14")
+  add("QDA", lesson = "14")
+  for (components in c(2L, 6L)) add("PCA logistic", list(components = components), "10/13 adaptation")
+  for (cp in c(.01, .001)) for (depth in c(3L, 8L)) {
+    add("Decision tree", list(cp = cp, depth = depth), "15")
+  }
+  for (min_n in c(100L, 20L)) add("Bagging", list(min_n = min_n), "15")
+  for (fraction in c(.33, .67)) for (min_n in c(100L, 10L)) {
+    add("Random forest", list(fraction = fraction, min_n = min_n), "15")
+  }
+  for (depth in c(1L, 3L)) for (rate in c(.03, .10)) {
+    add("Boosting", list(depth = depth, rate = rate), "15")
+  }
+  for (cost in c(.01, 1)) add("Linear SVM", list(cost = cost), "16")
+  for (cost in c(.1, 1)) for (sigma_multiplier in c(.1, 1)) {
+    add("Radial SVM", list(cost = cost, sigma_multiplier = sigma_multiplier), "16")
+  }
+  for (cost in c(.01, .1)) add("Polynomial SVM", list(cost = cost), "16 adaptation")
+  for (units in c(3L, 8L)) add("Neural network", list(units = units, penalty = 1), "17")
+  for (neighbors in c(500L, 100L, 25L)) add("kNN", list(neighbors = neighbors), "18")
+  bind_rows(lapply(seq_along(settings),function(j) {
+    x <- settings[[j]]
+    tibble(Config=sprintf("E%03d",j),Model=x$Model,Lesson=x$Lesson,Order=j,
+           Parameters=paste(names(x$Args),unlist(x$Args),sep="=",collapse="; "),
+           Settings=list(x$Args))
+  }))
+}
+
+ed_spec <- function(model, a, p, seed) {
+  penalty_path <- sort(unique(c(10^seq(1, -5, length.out = 60), 1, .01, .0001)), decreasing = TRUE)
+  switch(model,
+    "Logistic regression" = logistic_reg() %>% set_engine("glm"),
+    "PCA logistic" = logistic_reg() %>% set_engine("glm"),
+    "Ridge" = logistic_reg(penalty = a$penalty, mixture = 0) %>% set_engine("glmnet", path_values = penalty_path),
+    "Lasso" = logistic_reg(penalty = a$penalty, mixture = 1) %>% set_engine("glmnet", path_values = penalty_path),
+    "Elastic net" = logistic_reg(penalty = a$penalty, mixture = .5) %>% set_engine("glmnet", path_values = penalty_path),
+    "LDA" = discrim_linear() %>% set_engine("MASS"),
+    "QDA" = discrim_quad() %>% set_engine("MASS"),
+    "Decision tree" = decision_tree(cost_complexity = a$cp, tree_depth = a$depth, min_n = 20L) %>%
+      set_engine("rpart") %>% set_mode("classification"),
+    "Bagging" = rand_forest(trees = 300L, mtry = p, min_n = a$min_n) %>%
+      set_engine("ranger", num.threads = 1L, seed = seed, oob.error = FALSE) %>% set_mode("classification"),
+    "Random forest" = rand_forest(trees = 300L, mtry = max(1L, as.integer(round(p * a$fraction))), min_n = a$min_n) %>%
+      set_engine("ranger", num.threads = 1L, seed = seed, oob.error = FALSE) %>% set_mode("classification"),
+    "Boosting" = boost_tree(trees = 300L, tree_depth = a$depth, learn_rate = a$rate,
+                           min_n = 20L, sample_size = .8) %>%
+      set_engine("xgboost", nthread = 1L, seed = seed, verbosity = 0) %>% set_mode("classification"),
+    "Linear SVM" = svm_linear(cost = a$cost) %>%
+      set_engine("kernlab", scaled = FALSE, cache = 128) %>% set_mode("classification"),
+    "Radial SVM" = svm_rbf(cost = a$cost, rbf_sigma = a$sigma_multiplier / p) %>%
+      set_engine("kernlab", scaled = FALSE, cache = 128) %>% set_mode("classification"),
+    "Polynomial SVM" = svm_poly(cost = a$cost, degree = 2, scale_factor = 1 / p) %>%
+      set_engine("kernlab", scaled = FALSE, cache = 128) %>% set_mode("classification"),
+    "Neural network" = mlp(hidden_units = a$units, penalty = a$penalty, epochs = 3000L) %>%
+      set_engine("nnet", trace = FALSE, MaxNWts = 10000) %>% set_mode("classification"),
+    "kNN" = nearest_neighbor(neighbors = a$neighbors, weight_func = "rectangular", dist_power = 2) %>%
+      set_engine("kknn") %>% set_mode("classification"),
+    stop("Unknown model: ", model)
+  )
+}
+```
+
+## Fit and check a model
+
+Predictions always refer to the probability of No: not flagged early. Failed fits, SVM probability-calibration warnings, and neural-network nonconvergence are recorded. PCA is estimated separately using the fitting records. No SVM-only subsampling is used.
+
+```{r q2-functions-3}
+ed_fit <- function(entry, pair, seed) {
+  started <- Sys.time()
+  warnings <- character()
+  console <- character()
+  answer <- tryCatch(withCallingHandlers({
+    tr <- pair$train
+    va <- pair$assessment
+    a <- entry$Settings[[1]]
+    model <- entry$Model[[1]]
+    p <- ncol(tr) - 1L
+    if (model == "PCA logistic") {
+      transformation <- recipe(Response ~ ., data = tr) %>%
+        step_pca(all_numeric_predictors(), num_comp = min(a$components, p)) %>% prep(training = tr)
+      tr <- bake(transformation, new_data = NULL)
+      va <- bake(transformation, new_data = va)
+      p <- ncol(tr) - 1L
+    }
+    wf <- workflow() %>% add_formula(Response ~ .) %>% add_model(ed_spec(model, a, p, seed))
+    set.seed(seed)
+    console <- capture.output(fitted <- fit(wf, data = tr))
+    probability <- predict(fitted, new_data = va, type = "prob")$.pred_Not_flagged_early
+    engine <- extract_fit_engine(fitted)
+    convergence <- if (model == "Neural network") as.integer(engine$convergence) else NA_integer_
+    if (inherits(engine, "glm") && !isTRUE(engine$converged)) stop("Logistic fit did not converge")
+    calibration_issue <- any(grepl("maximum number of iterations reached|line search fails",
+                                   c(console, warnings), ignore.case = TRUE))
+    stopifnot(length(probability) == nrow(va), all(is.finite(probability)),
+              all(probability >= 0 & probability <= 1))
+    list(Probability = probability, Status = "ok", Error = "", Convergence = convergence,
+         Calibration_issue = calibration_issue,
+         Eligible = !calibration_issue && (is.na(convergence) || convergence == 0L))
+  }, warning = function(w) {
+    warnings <<- c(warnings, conditionMessage(w))
+    invokeRestart("muffleWarning")
+  }), error = function(e) list(Status = "failed", Error = conditionMessage(e), Eligible = FALSE,
+                               Convergence = NA_integer_, Calibration_issue = NA))
+  answer$Warnings <- paste(unique(warnings), collapse = " | ")
+  answer$Console <- paste(console, collapse = " | ")
+  answer$Seconds <- as.numeric(difftime(Sys.time(), started, units = "secs"))
+  answer
+}
+```
+
+## Calculate the performance measures
+
+Accuracy, precision, recall, specificity, F1 and balanced accuracy are calculated from the confusion counts. AUC and average precision measure ranking. Brier score and log loss assess the probabilities. Undefined measures stay NA. The classification cutoff is fixed at 0.5.
+
+```{r q2-functions-4}
+safe_ratio <- function(numerator, denominator) {
+  if (denominator == 0) NA_real_ else numerator / denominator
+}
+
+ed_metrics <- function(truth, probability, cutoff = 0.5) {
+  truth <- factor(truth, levels = c("Flagged_early", "Not_flagged_early"))
+  stopifnot(!anyNA(truth), length(truth) == length(probability),
+            all(is.finite(probability)), all(probability >= 0 & probability <= 1),
+            length(cutoff) %in% c(1L, length(truth)),
+            all(is.finite(cutoff)), all(cutoff >= 0 & cutoff <= 1))
+  y <- as.integer(truth == "Not_flagged_early")
+  predicted <- probability >= cutoff
+  tp <- sum(predicted & y == 1L)
+  fp <- sum(predicted & y == 0L)
+  fn <- sum(!predicted & y == 1L)
+  tn <- sum(!predicted & y == 0L)
+  precision <- safe_ratio(tp, tp + fp)
+  recall <- safe_ratio(tp, tp + fn)
+  specificity <- safe_ratio(tn, tn + fp)
+  clipped <- pmin(pmax(probability, 1e-15), 1 - 1e-15)
+
+  # Average precision sums precision times each increase in recall.
+  # Tied scores are treated together. A constant predictor's AP is prevalence.
+  ranks <- tibble(score = round(probability, 12), y = y) %>%
+    group_by(score) %>% summarise(n = n(), positives = sum(y), .groups = "drop") %>%
+    arrange(desc(score)) %>%
+    mutate(cumulative_n = cumsum(n), cumulative_positives = cumsum(positives),
+           precision = cumulative_positives / cumulative_n,
+           recall_increment = positives / sum(positives))
+  ap <- sum(ranks$precision * ranks$recall_increment)
+  denominator <- sqrt(as.double(tp + fp) * (tp + fn) * (tn + fp) * (tn + fn))
+  displayed_cutoff <- if (length(unique(cutoff)) == 1L) cutoff[1] else NA_real_
+  tibble(N = length(y), No_flag_n = sum(y), Yes_flag_n = sum(1L - y),
+         Cutoff = displayed_cutoff, TP = tp, FP = fp, FN = fn, TN = tn,
+         Accuracy = (tp + tn) / length(y), Precision = precision, Recall = recall,
+         Specificity = specificity, F1 = safe_ratio(2 * tp, 2 * tp + fp + fn),
+         Negative_predictive_value = safe_ratio(tn, tn + fn),
+         False_positive_rate = safe_ratio(fp, fp + tn),
+         False_negative_rate = safe_ratio(fn, fn + tp),
+         Balanced_accuracy = mean(c(recall, specificity)),
+         MCC = safe_ratio(as.double(tp) * tn - as.double(fp) * fn, denominator),
+         Flagged_fraction = (tp + fp) / length(y),
+         ROC_AUC = roc_auc_vec(truth, round(probability, 12), event_level = "second"),
+         Average_precision = ap,
+         PR_AUC_trapezoid = pr_auc_vec(truth, round(probability, 12), event_level = "second"),
+         Brier = mean((y - probability)^2),
+         Log_loss = -mean(y * log(clipped) + (1 - y) * log1p(-clipped)))
+}
+```
+
+## Compare settings using inner folds
+
+This code fits all configurations in the three inner folds of every outer training sample, for both validation designs. These inner predictions select settings; they are not treated as independent final performance estimates.
+
+```{r q2-functions-5}
+ed_piece_path <- function(out_dir,scheme,o,shard) {
+  file.path(out_dir,sprintf("inner_%s_o%d_s%d.rds",gsub("-","_",scheme),o,shard))
+}
+
+ed_inner <- function(out_dir="results",shard=1L,shards=1L,resume=TRUE) {
+  prepared <- readRDS(file.path(out_dir,"prepared.rds"))
+  registry <- prepared$registry[(prepared$registry$Order-1L)%%shards==shard-1L,]
+  for(s in seq_along(prepared$schemes)) for(o in 1:5) {
+    scheme <- prepared$schemes[s];path <- ed_piece_path(out_dir,scheme,o,shard)
+    if(resume && file.exists(path)) next
+    rows <- list();predictions <- list()
+    for(j in seq_len(nrow(registry))) for(i in 1:3) {
+      entry <- registry[j,];pair <- prepared$pairs[[paste(scheme,o,i,"Full",sep="|")]]
+      result <- ed_fit(entry,pair,31000000L+s*1000000L+o*10000L+entry$Order*10L+i)
+      y <- as.numeric(pair$assessment$Response=="Not_flagged_early")
+      loss <- if(result$Status=="ok") mean((y-result$Probability)^2) else NA_real_
+      rows[[length(rows)+1L]] <- tibble(Scheme=scheme,Outer=o,Inner=i,Config=entry$Config,Model=entry$Model,
+        N=length(y),Brier=loss,Eligible=result$Eligible,Status=result$Status,Convergence=result$Convergence,
+        Calibration_issue=result$Calibration_issue,Warnings=result$Warnings,Console=result$Console,
+        Error=result$Error,Seconds=result$Seconds)
+      if(result$Status=="ok") predictions[[length(predictions)+1L]] <- tibble(Scheme=scheme,Outer=o,Inner=i,
+        Config=entry$Config,Record_ID=pair$ids,Truth=pair$assessment$Response,Probability=result$Probability)
+      if(i==3L) {cat(scheme,"outer",o,entry$Config,entry$Model,"completed\n");flush.console()}
+    }
+    saveRDS(list(metrics=bind_rows(rows),predictions=bind_rows(predictions)),path)
+  }
+  invisible(TRUE)
+}
+```
+
+## Lock the selected settings
+
+Every family chooses its own setting using inner-fold probability error. The overall selection rule may also choose the healthcare-only or prevalence benchmark. All choices for both designs are saved before outer assessment predictions are produced.
+
+```{r q2-functions-6}
+ed_select <- function(out_dir="results",shards=1L) {
+  prepared <- readRDS(file.path(out_dir,"prepared.rds"))
+  paths <- unlist(lapply(prepared$schemes,function(s) unlist(lapply(1:5,function(o)
+    sapply(1:shards,function(sh) ed_piece_path(out_dir,s,o,sh))))))
+  stopifnot(all(file.exists(paths)))
+  pieces <- lapply(paths,readRDS)
+  inner <- bind_rows(lapply(pieces,`[[`,"metrics"))
+  stopifnot(nrow(inner)==1230L,!anyDuplicated(inner[c("Scheme","Outer","Inner","Config")]))
+  bench <- list();bench_predictions <- list()
+  access_entry <- tibble(Model="Logistic regression",Settings=list(list()))
+  for(s in seq_along(prepared$schemes)) for(o in 1:5) for(i in 1:3) {
+    scheme <- prepared$schemes[s];pair <- prepared$pairs[[paste(scheme,o,i,"Access",sep="|")]]
+    y <- as.numeric(pair$assessment$Response=="Not_flagged_early")
+    access <- ed_fit(access_entry,pair,32000000L+s*10000L+o*100L+i)
+    stopifnot(isTRUE(access$Eligible))
+    baseline <- rep(mean(pair$train$Response=="Not_flagged_early"),length(y))
+    for(id in c("H","B")) {
+      probability <- if(id=="H") access$Probability else baseline
+      bench[[length(bench)+1L]] <- tibble(Scheme=scheme,Outer=o,Inner=i,Config=id,
+        Model=if_else(id=="H","Healthcare-access-only logistic","Prevalence baseline"),
+        N=length(y),Brier=mean((y-probability)^2),Eligible=TRUE,Status="ok")
+      bench_predictions[[length(bench_predictions)+1L]] <- tibble(Scheme=scheme,Outer=o,Inner=i,
+        Config=id,Record_ID=pair$ids,Truth=pair$assessment$Response,Probability=probability)
+    }
+  }
+  all_inner <- bind_rows(inner,bind_rows(bench))
+  scores <- all_inner %>% group_by(Scheme,Outer,Config,Model) %>%
+    summarise(Eligible=n()==3L && all(Eligible),Folds=n(),Brier=weighted.mean(Brier,N),.groups="drop") %>%
+    left_join(select(prepared$registry,Config,Order,Parameters),by="Config") %>%
+    mutate(Order=case_when(Config=="B"~0L,Config=="H"~1L,TRUE~Order+10L))
+  select_one <- function(x) x %>% filter(Eligible) %>% arrange(round(Brier,12),Order) %>% slice(1)
+  selections <- list()
+  for(scheme in prepared$schemes) for(o in 1:5) {
+    sc <- scores %>% filter(Scheme==scheme,Outer==o)
+    add <- function(pool,procedure,scope) {
+      if(!any(pool$Eligible)) stop("No eligible setting: ",scheme,"/",o,"/",procedure)
+      selections[[length(selections)+1L]] <<- bind_cols(tibble(Procedure=procedure,Scope=scope),select_one(pool))
+    }
+    add(sc,"Overall selection rule","Overall")
+    add(filter(sc,Config=="H"),"Healthcare-access-only logistic","Benchmark")
+    add(filter(sc,Config=="B"),"Prevalence baseline","Benchmark")
+    for(family in unique(prepared$registry$Model)) add(filter(sc,Model==family),family,"Model family")
+  }
+  selection <- bind_rows(selections)
+  stopifnot(nrow(selection)==190L)
+  write_csv(all_inner,file.path(out_dir,"inner_fit_metrics.csv"))
+  write_csv(scores,file.path(out_dir,"inner_selection_scores.csv"))
+  write_csv(bind_rows(bench_predictions),file.path(out_dir,"inner_benchmark_predictions.csv.gz"))
+  write_csv(selection,file.path(out_dir,"selections.csv"))
+  # Both evaluation designs are locked before any outer assessment predictions.
+  saveRDS(selection,file.path(out_dir,"selection_lock.rds"))
+  invisible(selection)
+}
+```
+
+## Summarize assessment predictions
+
+Classification metrics use pooled confusion counts. Ranking measures are averaged within each outer fold so that changes in a constant baseline across folds do not create artificial rankings. We compare each model with the healthcare-only benchmark on the same assessment records.
+
+```{r q2-functions-7}
+ed_summarize <- function(predictions) {
+  stopifnot(!anyDuplicated(predictions[c("Scheme","Procedure","Record_ID")]))
+  fold <- predictions %>% group_by(Scheme,Procedure,Scope,Outer) %>%
+    group_modify(~ed_metrics(.x$Truth,.x$Probability)) %>% ungroup()
+  pooled <- predictions %>% group_by(Scheme,Procedure,Scope) %>%
+    group_modify(~ed_metrics(.x$Truth,.x$Probability)) %>% ungroup() %>%
+    select(-ROC_AUC,-Average_precision,-PR_AUC_trapezoid)
+  ranking <- fold %>% group_by(Scheme,Procedure,Scope) %>% summarise(Folds=n(),
+    across(c(ROC_AUC,Average_precision,PR_AUC_trapezoid),~weighted.mean(.x,N)),.groups="drop")
+  fallback <- predictions %>% distinct(Scheme,Procedure,Outer,Refit_fallback) %>%
+    group_by(Scheme,Procedure) %>% summarise(Refit_fallback_folds=sum(Refit_fallback),.groups="drop")
+  summary <- pooled %>% left_join(ranking,by=c("Scheme","Procedure","Scope")) %>%
+    left_join(fallback,by=c("Scheme","Procedure")) %>% mutate(Model_label=Procedure)
+  reference <- fold %>% filter(Procedure=="Healthcare-access-only logistic") %>%
+    select(Scheme,Outer,Access_Brier=Brier,Access_AUC=ROC_AUC,Access_accuracy=Accuracy)
+  fold <- fold %>% left_join(reference,by=c("Scheme","Outer")) %>%
+    mutate(Brier_improvement=Access_Brier-Brier,AUC_improvement=ROC_AUC-Access_AUC,
+           Accuracy_improvement=Accuracy-Access_accuracy)
+  gains <- fold %>% group_by(Scheme,Procedure) %>% summarise(
+    Brier_better_folds=sum(Brier_improvement>1e-12),
+    Brier_improvement=weighted.mean(Brier_improvement,N),
+    AUC_improvement=weighted.mean(AUC_improvement,N),.groups="drop")
+  summary <- summary %>% left_join(gains,by=c("Scheme","Procedure"))
+  list(summary=summary,fold=fold)
+}
+```
+
+## Evaluate the locked procedures
+
+The selected settings are fitted to the outer training samples and predict excluded records. If a selected fit fails its checks, the predeclared replacement is healthcare-only prediction, and that fallback is reported. The country-held-out results are primary. Within-country ranking is also examined to distinguish group patterns from individual ranking.
+
+```{r q2-functions-8}
+ed_outer <- function(out_dir="results") {
+  prepared <- readRDS(file.path(out_dir,"prepared.rds"))
+  selection <- readRDS(file.path(out_dir,"selection_lock.rds"))
+  predictions <- list();diagnostics <- list()
+  access_entry <- tibble(Model="Logistic regression",Settings=list(list()))
+  for(s in seq_along(prepared$schemes)) for(o in 1:5) {
+    scheme <- prepared$schemes[s];sc <- filter(selection,Scheme==scheme,Outer==o)
+    reference <- prepared$pairs[[paste(scheme,o,0,"Access",sep="|")]]
+    access <- ed_fit(access_entry,reference,32000000L+s*10000L+o*100L)
+    stopifnot(isTRUE(access$Eligible))
+    cache <- list(H=access$Probability,B=rep(mean(reference$train$Response=="Not_flagged_early"),nrow(reference$assessment)))
+    fallbacks <- list(H=FALSE,B=FALSE)
+    diagnostics[[length(diagnostics)+1L]] <- tibble(Scheme=scheme,Outer=o,Config="H",Model="Healthcare-access-only logistic",
+      Eligible=access$Eligible,Status=access$Status,Convergence=access$Convergence,Calibration_issue=access$Calibration_issue,
+      Warnings=access$Warnings,Console=access$Console,Error=access$Error,Seconds=access$Seconds)
+    for(id in setdiff(unique(sc$Config),c("H","B"))) {
+      entry <- filter(prepared$registry,Config==id)
+      pair <- prepared$pairs[[paste(scheme,o,0,"Full",sep="|")]]
+      stopifnot(identical(pair$ids,reference$ids))
+      fitted <- ed_fit(entry,pair,31000000L+s*1000000L+o*10000L+entry$Order*10L)
+      cache[[id]] <- if(fitted$Eligible) fitted$Probability else access$Probability
+      fallbacks[[id]] <- !fitted$Eligible
+      diagnostics[[length(diagnostics)+1L]] <- tibble(Scheme=scheme,Outer=o,Config=id,Model=entry$Model,
+        Eligible=fitted$Eligible,Status=fitted$Status,Convergence=fitted$Convergence,Calibration_issue=fitted$Calibration_issue,
+        Warnings=fitted$Warnings,Console=fitted$Console,Error=fitted$Error,Seconds=fitted$Seconds)
+    }
+    for(j in seq_len(nrow(sc))) {
+      row <- sc[j,]
+      predictions[[length(predictions)+1L]] <- tibble(Scheme=scheme,Outer=o,Procedure=row$Procedure,Scope=row$Scope,
+        Config=row$Config,Model=row$Model,Record_ID=reference$ids,Country=reference$country,
+        Truth=reference$assessment$Response,Probability=cache[[row$Config]],Refit_fallback=fallbacks[[row$Config]])
+    }
+    cat(scheme,"outer assessment",o,"completed\n");flush.console()
+  }
+  pred <- bind_rows(predictions)
+  measured <- ed_summarize(pred)
+  write_csv(pred,file.path(out_dir,"outer_predictions.csv.gz"))
+  write_csv(measured$summary,file.path(out_dir,"model_metrics.csv"))
+  write_csv(measured$fold,file.path(out_dir,"fold_metrics.csv"))
+  write_csv(bind_rows(diagnostics),file.path(out_dir,"outer_fit_diagnostics.csv"))
+  # Diagnose individual ranking within country, without pooling fold constants.
+  within <- pred %>% group_by(Scheme,Procedure,Outer,Country) %>%
+    summarise(N=n(),ROC_AUC=roc_auc_vec(Truth,round(Probability,12),event_level="second"),.groups="drop")
+  write_csv(within,file.path(out_dir,"within_country_fold_auc.csv"))
+  write_csv(within %>% group_by(Scheme,Procedure) %>%
+    summarise(Within_country_AUC=weighted.mean(ROC_AUC,N),.groups="drop"),file.path(out_dir,"within_country_auc.csv"))
+  writeLines(capture.output(sessionInfo()),file.path(out_dir,"sessionInfo.txt"))
+  invisible(measured$summary)
+}
+
+run_early_detection_analysis <- function(data_file="lung_cancer_prediction_dataset.csv",out_dir="results") {
+  prepare_early_detection(data_file,out_dir)
+  ed_inner(out_dir,shard=1L,shards=1L,resume=FALSE)
+  ed_select(out_dir,shards=1L)
+  ed_outer(out_dir)
+}
+```
+
+## Run both comparisons
+
+The code compares 41 settings in 15 inner splits per design, or 1,230 inner configuration fits overall. It then evaluates the selected family models, the two benchmarks, and the overall selection rule. This is a bounded comparison, not an exhaustive search over every possible tuning value. Ordinary linear regression and the regression versions of PCR/PLS are not used directly for this binary response; PCA followed by logistic regression and the polynomial SVM are identified as adaptations.
+
+```{r q2-run-analysis}
+run_early_detection_analysis(data_file = params$data_file,
+                             out_dir = "question2_results")
+```
+
+## Main comparison: countries held out
+
+Positive means No, or not flagged early. Precision is the share of predicted No labels that are correct. Recall is the share of actual No labels identified; specificity is the share of Yes labels identified. These definitions differ from the earlier exploratory screen, which treated Yes as positive.
+
+```{r q2-primary-results}
+metrics <- read_csv("question2_results/model_metrics.csv",show_col_types=FALSE)
+primary <- metrics %>% filter(Scheme=="Country-held-out")
+knitr::kable(primary %>% select(Procedure,Accuracy,Precision,Recall,Specificity,F1,
+                               Balanced_accuracy,ROC_AUC,Brier,Refit_fallback_folds),digits=4)
+```
+
+## Check whether individual predictors improve probability accuracy
+
+```{r q2-paired-results}
+folds <- read_csv("question2_results/fold_metrics.csv",show_col_types=FALSE)
+folds %>% filter(Scheme=="Country-held-out",Scope=="Model family") %>%
+  ggplot(aes(x=Brier_improvement,y=reorder(Procedure,Brier_improvement),colour=factor(Outer))) +
+  geom_vline(xintercept=0,linetype="dashed") + geom_point() + theme_minimal() +
+  labs(x="Reduction in probability error relative to healthcare-only",y=NULL,
+       colour="Assessment fold",title="Positive values favor the full model")
+```
+
+## Secondary comparison: random folds
+
+```{r q2-secondary-results}
+knitr::kable(metrics %>% filter(Scheme=="Random-fold") %>%
+  select(Procedure,Accuracy,Precision,Recall,Specificity,F1,ROC_AUC,Brier),digits=4)
+```
+
+## Inputs, selected settings and diagnostics
+
+```{r q2-diagnostics}
+knitr::kable(read_csv("question2_results/predictors.csv",show_col_types=FALSE))
+choices <- read_csv("question2_results/selections.csv",show_col_types=FALSE)
+knitr::kable(choices %>% filter(Scheme=="Country-held-out") %>%
+  select(Procedure,Outer,Model,Parameters),caption="Settings chosen inside training folds.")
+checks <- read_csv("question2_results/inner_fit_metrics.csv",show_col_types=FALSE)
+knitr::kable(checks %>% count(Scheme,Model,Status,Eligible))
+```
+
+
+
+## Q2 paper tables and figures
+
+These displays use the results just calculated above. Recall and precision refer to the **No** early-detection flag. Classification measures pool assessment counts; AUC and average precision are fold-size-weighted averages. Lower Brier score means better probability predictions. The error ranges in the model-comparison plot are fold ranges, not confidence intervals.
+
+```{r q2-paper-prepare}
+metrics <- read_csv("question2_results/model_metrics.csv",show_col_types=FALSE)
+folds <- read_csv("question2_results/fold_metrics.csv",show_col_types=FALSE)
+registry <- read_csv("question2_results/candidate_registry.csv",show_col_types=FALSE)
+access <- read_csv("question2_results/access_counts.csv",show_col_types=FALSE)
+choices <- read_csv("question2_results/selections.csv",show_col_types=FALSE)
+inner_checks <- read_csv("question2_results/inner_fit_metrics.csv",show_col_types=FALSE)
+outer_checks <- read_csv("question2_results/outer_fit_diagnostics.csv",show_col_types=FALSE)
+within_country <- read_csv("question2_results/within_country_auc.csv",show_col_types=FALSE)
+primary <- filter(metrics,Scheme=="Country-held-out")
+random <- filter(metrics,Scheme=="Random-fold")
+health_name <- "Healthcare-access-only logistic"
+base_name <- "Prevalence baseline"
+overall_name <- "Overall selection rule"
+health <- filter(primary,Procedure==health_name)
+base <- filter(primary,Procedure==base_name)
+overall <- filter(primary,Procedure==overall_name)
+neural <- filter(primary,Procedure=="Neural network")
+health_random <- filter(random,Procedure==health_name)
+family_names <- unique(registry$Model)
+family <- filter(primary,Procedure %in% family_names)
+best_family <- family %>% arrange(Brier,Procedure) %>% slice(1)
+stopifnot(nrow(health)==1,nrow(base)==1,nrow(overall)==1,
+  all(metrics$N==7168),all(metrics$Folds==5),n_distinct(family$Procedure)==16)
+fmt <- function(x,digits=0) ifelse(is.na(x),"—",formatC(x,format="f",digits=digits,big.mark=","))
+pct <- function(x,digits=1) paste0(fmt(100*x,digits),ifelse(is.na(x),"","%"))
+paper_table <- function(x,caption) knitr::kable(x,format="html",caption=caption,
+  escape=TRUE,table.attr='class="table"',row.names=FALSE)
+pretty <- function(x) case_when(x==health_name~"Healthcare access only",
+  x==base_name~"Same probability for everyone",x==overall_name~"Overall selection rule",TRUE~x)
+primary_display <- primary %>% mutate(Sort=case_when(Procedure==health_name~0L,
+  Procedure==base_name~1L,Procedure==overall_name~2L,TRUE~3L)) %>% arrange(Sort,Brier,Procedure)
+access_summary <- access %>% group_by(Healthcare_Access) %>%
+  summarise(No_n=sum(N[Early_Detection=="No"]),Yes_n=sum(N[Early_Detection=="Yes"]),N=sum(N),.groups="drop") %>%
+  mutate(No_rate=No_n/N)
+health_folds <- folds %>% filter(Scheme=="Country-held-out",Procedure==health_name) %>%
+  select(Outer,Health_Brier=Brier)
+paired <- folds %>% filter(Scheme=="Country-held-out") %>% left_join(health_folds,by="Outer") %>%
+  mutate(Gain=Health_Brier-Brier,Relative_gain=100*Gain/Health_Brier)
+paired_summary <- paired %>% filter(Procedure %in% family_names) %>% group_by(Procedure) %>%
+  summarise(Mean=weighted.mean(Relative_gain,N),Minimum=min(Relative_gain),Maximum=max(Relative_gain),
+            Better_folds=sum(Gain>1e-12),.groups="drop") %>% mutate(Label=fct_reorder(Procedure,Mean))
+primary_better <- paired %>% filter(Procedure==overall_name) %>% summarise(n=sum(Gain>1e-12)) %>% pull(n)
+primary_same <- paired %>% filter(Procedure==overall_name) %>% summarise(n=sum(abs(Gain)<=1e-12)) %>% pull(n)
+best_gain <- 100*(health$Brier-best_family$Brier)/health$Brier
+best_comparison <- if(best_gain>1e-10) paste0(fmt(best_gain,3),"% lower than the healthcare benchmark") else if(best_gain< -1e-10) paste0(fmt(abs(best_gain),3),"% higher than the healthcare benchmark") else "numerically equal to the healthcare benchmark"
+overall_relation <- if(overall$Brier<health$Brier-1e-12) "lower than" else if(overall$Brier>health$Brier+1e-12) "higher than" else "the same as"
+health_selected <- choices %>% filter(Scheme=="Country-held-out",Procedure==overall_name) %>%
+  summarise(n=sum(Model==health_name)) %>% pull(n)
+failed_inner <- sum(!inner_checks$Eligible)
+failed_outer <- sum(!outer_checks$Eligible)
+fit_note <- if(failed_outer==0) "All selected outer refits passed their fitting checks." else paste0(fmt(failed_outer)," selected outer refits did not pass their checks and used the healthcare-only prediction; the results files record each replacement.")
+within_health <- within_country %>% filter(Scheme=="Country-held-out",Procedure==health_name)
+within_best <- within_country %>% filter(Scheme=="Country-held-out",Procedure %in% family_names) %>% arrange(desc(Within_country_AUC)) %>% slice(1)
+family_count <- n_distinct(registry$Model)
+configuration_count <- nrow(registry)
+classification_table <- function(d) d %>% transmute(Model=pretty(Procedure),
+  Accuracy=pct(Accuracy),Precision=pct(Precision),`Recall (No)`=pct(Recall),
+  `Specificity (Yes)`=pct(Specificity),F1=pct(F1),AUC=fmt(ROC_AUC,3),
+  `Probability error`=fmt(Brier,5))
+theme_set(theme_minimal(base_size=12)+theme(
+  plot.title=element_text(face="bold",colour="#173c4f",size=16),
+  plot.subtitle=element_text(colour="#526875",size=11),panel.grid.minor=element_blank(),
+  legend.position="bottom",legend.title=element_blank(),plot.title.position="plot",
+  plot.margin=margin(12,18,12,12)))
+```
+
+```{r q2-paper-response-predictor-table}
+paper_table(tibble(
+  Component=c("Response of interest","Comparison model","Individual inputs added","Population and prediction scope"),
+  Definition=c("Early_Detection = No (1), versus Yes (0)",
+    "Logistic regression using healthcare-access category alone",
+    "Age, gender, smoking status, cigarettes per day, cleaned smoking duration, a smoking-exposure proxy, family history, passive smoking, and air, occupational, and indoor pollution exposure",
+    "Diagnosed development records; predict the stored label, not future cancer occurrence")),
+  "Table 1. Response, benchmark, and predictors. The exposure proxy is cigarettes per day divided by 20, multiplied by cleaned smoking duration.")
+```
+
+```{r q2-paper-access-figure,fig.height=4.5,fig.cap='Figure 1. Recorded No-flag proportions among diagnosed development records. The healthcare-access category is constant within each country. These differences describe this dataset and do not establish a causal effect of healthcare access.'}
+ggplot(access_summary,aes(Healthcare_Access,No_rate,fill=Healthcare_Access))+
+  geom_col(width=.58)+
+  geom_text(aes(label=paste0(pct(No_rate),"\n",fmt(No_n)," of ",fmt(N)," records")),vjust=-.3,size=4)+
+  scale_fill_manual(values=c("Good"="#217d8f","Poor"="#c47745"))+
+  scale_y_continuous(limits=c(0,1),labels=scales::percent,expand=expansion(mult=c(0,.03)))+
+  labs(title="Recorded early-detection flags differ by access category",
+    subtitle="The response of interest is No: not flagged as detected early",
+    x="Country-level healthcare-access category",y="Share with a No flag")+
+  theme(legend.position="none")
+```
+
+```{r q2-paper-main-comparison-table}
+paper_table(classification_table(primary_display),
+  "Table 2. Country-held-out performance for all class-model families and the comparison rules. No is the positive outcome. Recall measures No flags found; specificity measures Yes flags correctly identified. Classification uses a 0.5 cutoff. Lower probability error and higher AUC are better.")
+```
+
+```{r q2-paper-model-gain-figure,fig.height=7.1,fig.cap='Figure 2. Change in probability error relative to the healthcare-access-only model. Positive values favor the class model; negative values favor the benchmark. Points are weighted mean fold differences; lines show the range across the five assessment folds, not confidence intervals.'}
+ggplot(paired_summary,aes(Mean,Label))+
+  geom_vline(xintercept=0,linetype="dashed",colour="#526875")+
+  geom_segment(aes(x=Minimum,xend=Maximum,yend=Label),linewidth=.6,colour="#90aab4")+
+  geom_point(size=3,colour="#217d8f")+
+  labs(title="Do individual predictors improve on healthcare access alone?",
+    subtitle="Paired comparisons on the same held-out countries",
+    x="Reduction in probability error relative to healthcare-only (%)",y=NULL)
+```
+
+```{r q2-paper-random-comparison-table}
+paper_table(classification_table(random %>% mutate(Sort=match(Procedure,primary_display$Procedure)) %>% arrange(Sort)),
+  "Table A1. Random-fold comparison on the same development records. The primary country-held-out results appear in Table 2.")
+```
+
+```{r q2-paper-additional-metrics-table}
+paper_table(primary_display %>% transmute(Model=pretty(Procedure),
+  `Balanced accuracy`=pct(Balanced_accuracy),`Average precision`=fmt(Average_precision,3),
+  `Log loss`=fmt(Log_loss,4),MCC=fmt(MCC,3),`Negative predictive value`=pct(Negative_predictive_value),
+  `False-positive rate`=pct(False_positive_rate),`False-negative rate`=pct(False_negative_rate)),
+  "Table A2. Additional country-held-out measures. False positives are recorded Yes cases incorrectly predicted No; false negatives are recorded No cases incorrectly predicted Yes.")
+```
+
+```{r q2-paper-confusion-table}
+paper_table(primary_display %>% transmute(Model=pretty(Procedure),
+  `No correctly predicted`=fmt(TP),`Yes incorrectly predicted No`=fmt(FP),
+  `No incorrectly predicted Yes`=fmt(FN),`Yes correctly predicted`=fmt(TN)),
+  "Table A3. Country-held-out confusion counts, totaling 7,168 records for each procedure.")
+```
+
+```{r q2-paper-settings-table}
+paper_table(registry %>% mutate(Parameters=replace_na(Parameters,"Default settings")) %>% select(any_of(c("Model","Lesson","Parameters"))),
+  "Table A4. The finite set of candidate settings. The search does not cover every possible model.")
+```
+
+```{r q2-paper-selections-table}
+paper_table(choices %>% filter(Scheme=="Country-held-out") %>%
+  mutate(Parameters=replace_na(Parameters,"Not tuned")) %>%
+  select(any_of(c("Procedure","Outer","Model","Parameters"))),
+  "Table A5. Choices made using the inner folds, before the corresponding assessment predictions.")
+```
+
+```{r q2-paper-diagnostics-table}
+paper_table(inner_checks %>% count(Scheme,Model,Status,Eligible),
+  "Table A6. Inner-fit checks. Failed or nonconverged settings were excluded from the affected outer fold's choices.")
+```
+
+
+Balanced accuracy averages recall and specificity. F1 combines precision and recall. Average precision summarizes the precision–recall relationship across cutoffs. Log loss and Brier score evaluate probabilities, with lower values preferred. MCC summarizes all four confusion counts. Negative predictive value is the share of predicted Yes flags that are actually Yes. A false positive in Q2 is a recorded Yes flag predicted as No; a false negative is a recorded No flag predicted as Yes.
+
+### Within-country ranking
+
+This check asks whether a model can rank individuals within a held-out country. A healthcare-only model gives identical scores to everyone in the same country, so it cannot rank people within that country.
+
+```{r q2-paper-within-country}
+paper_table(within_country %>%
+  arrange(Scheme, desc(Within_country_AUC)) %>%
+  transmute(Design = Scheme, Model = pretty(Procedure),
+            `Within-country AUC` = fmt(Within_country_AUC, 4)),
+  "Within-country ranking for both assessment designs; 0.5 means chance-level ranking.")
+```
+
+### Check that saved probabilities reproduce the summaries
+
+```{r q2-check-saved-predictions}
+q2_predictions <- read_csv("question2_results/outer_predictions.csv.gz", show_col_types = FALSE) %>%
+  mutate(Truth = factor(Truth, levels = c("Flagged_early", "Not_flagged_early")))
+q2_recomputed <- ed_summarize(q2_predictions)$summary %>% arrange(Scheme, Procedure)
+q2_saved <- metrics %>% arrange(Scheme, Procedure)
+stopifnot(identical(q2_recomputed$Scheme, q2_saved$Scheme),
+          identical(q2_recomputed$Procedure, q2_saved$Procedure))
+q2_numeric_columns <- names(q2_saved)[vapply(q2_saved, is.numeric, logical(1))]
+stopifnot(isTRUE(all.equal(as.data.frame(q2_recomputed[q2_numeric_columns]),
+                           as.data.frame(q2_saved[q2_numeric_columns]),
+                           tolerance = 1e-10, check.attributes = FALSE)))
+cat("All Q2 summary metrics match the saved assessment probabilities.\n")
+```
+
+# Files produced by this notebook
+
+**question1_results/** contains the class-model grid, fit diagnostics, sampling and predictor comparisons, target cutoffs, data-quality reports, current paper metrics, and a compact results object. **question2_results/** contains the candidate grid, fold membership, cleaning checks, model selections, assessment probabilities, all performance measures, and fitting diagnostics. The plots and tables appear in this notebook's HTML output.
+
+```{r final-session-information}
+writeLines(capture.output(sessionInfo()), "analysis_sessionInfo.txt")
+sessionInfo()
+```

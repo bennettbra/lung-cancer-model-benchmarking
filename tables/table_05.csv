@@ -1,0 +1,19 @@
+Model,Accuracy,Sensitivity (recall),Specificity,Precision,ROC AUC,Run status
+Constant-probability / random-order baseline,86.8%,9.9%,90.0%,4.0%,0.500,Eligible
+Smoking-only logistic regression,87.4%,17.4%,90.3%,7.1%,0.644,Eligible
+Ordinary logistic regression,87.3%,16.9%,90.3%,6.9%,0.632,Eligible
+Ridge logistic regression,87.3%,17.1%,90.3%,7.0%,0.629,Eligible
+Lasso logistic regression,87.4%,17.4%,90.3%,7.1%,0.644,Eligible
+Elastic-net logistic regression,87.3%,16.7%,90.3%,6.8%,0.632,Eligible
+Linear discriminant analysis,87.3%,16.4%,90.3%,6.7%,0.632,Eligible
+Quadratic discriminant analysis,87.2%,15.0%,90.2%,6.1%,0.568,Eligible
+Decision tree,86.8%,9.9%,90.0%,4.0%,0.500,Eligible
+Bagging,87.1%,14.5%,90.2%,5.9%,0.608,Eligible
+Random forest,87.1%,14.3%,90.2%,5.8%,0.611,Eligible
+Boosted trees,87.2%,15.4%,90.2%,6.3%,0.635,Eligible
+Linear support-vector model,87.0%,12.4%,90.1%,5.1%,0.482,Calibration issue; excluded from selection
+Polynomial support-vector model,87.2%,15.5%,90.2%,6.3%,0.559,Calibration issue; excluded from selection
+Radial support-vector model,87.1%,13.5%,90.2%,5.5%,0.507,Eligible
+Neural network,87.1%,13.8%,90.2%,5.6%,0.607,Eligible
+Nearest neighbors,—,—,—,—,—,Not completed: kknn package unavailable
+Principal components + logistic regression,87.4%,17.2%,90.3%,7.0%,0.624,Eligible

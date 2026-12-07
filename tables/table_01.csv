@@ -1,0 +1,18 @@
+Variable,Used in,Type,What it records,Summary in our data
+Lung_Cancer_Diagnosis,Q1 response; Q2 eligibility,Binary,Recorded diagnosis; Q1 codes Yes = 1 and No = 0,"8,961 Yes (4.06%)"
+Early_Detection,Q2 response; excluded from Q1,Binary,"Recorded early-detection flag among diagnosed records; Q2 codes No = 1
+and Yes = 0","6,419 No of 8,961 diagnosed records (71.63%)"
+Smoker,Q1 benchmark; both full models,Binary,Recorded smoking status,"88,341 Yes (40.04%)"
+Age,Both full models,Numeric,Age in years,20 to 85; mean 52.5
+Gender,Both full models,Binary,Female or Male,50.1% Female
+Cigarettes_per_Day,Both full models,Numeric,Cigarettes smoked per day,0 to 30; mean 7.0
+Years_of_Smoking,Both full models use the cleaned version,Numeric,Raw smoking duration; modeled as Smoking_years_clean after training-only replacement,Raw: 0 to 40; mean 8.2
+Pack-year proxy,Both full models,Numeric (derived),Cigarettes per day / 20 × cleaned smoking years,Calculated within each fitting sample after duration cleaning
+Passive_Smoker,Both full models,Binary,Secondhand smoke exposure,29.9% Yes
+Family_History,Both full models,Binary,Family history of lung cancer,14.9% Yes
+Air_Pollution_Exposure,Both full models,Categorical,"Low, Medium, or High",49.9% Medium
+Occupational_Exposure,Both full models,Binary,Workplace exposure,30.1% Yes
+Indoor_Pollution,Both full models,Binary,Indoor air pollution,23.1% Yes
+Country,Q1 retained input; Q2 grouping only,Categorical,Country label; Q2 holds whole countries out of training,25 countries
+Healthcare_Access,Q1 alternatives; Q2 benchmark and full models,Binary,"Good or Poor, fixed within each country",80.0% Poor
+Developed_or_Developing,Q1 alternative comparisons only,Binary,"Developed or Developing, fixed within each country",76.0% Developing

@@ -1,0 +1,582 @@
+---
+title: "Lung Cancer Exploratory Data Analysis"
+author: "STOR 320.002 Group 7"
+date: "November 3, 2026"
+output:
+  html_document:
+    toc: true
+    toc_float: true
+    toc_depth: 2
+    code_folding: show
+    self_contained: true
+    mathjax: null
+    theme: readable
+  pdf_document:
+    latex_engine: xelatex
+    toc: false
+    keep_tex: false
+fontsize: 10pt
+geometry: margin=0.7in
+header-includes:
+  - \usepackage{float}
+  - \usepackage{booktabs}
+  - \usepackage{longtable}
+  - \usepackage{fvextra}
+  - \clubpenalty=10000
+  - \widowpenalty=10000
+  - \DefineVerbatimEnvironment{Highlighting}{Verbatim}{breaklines,commandchars=\\\{\}}
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE, message = FALSE, warning = FALSE,
+  fig.width = 7.1, fig.height = 4.3, fig.align = "center", dpi = 160)
+library(tidyverse)
+library(knitr)
+library(kableExtra)
+theme_set(theme_minimal(base_size = 11) +
+  theme(panel.grid.minor = element_blank(),
+        plot.title = element_text(face = "bold", size = 12),
+        plot.subtitle = element_text(size = 10)))
+options(dplyr.summarise.inform = FALSE, width = 85)
+fmt <- function(x, digits = 0) formatC(x, format = "f", digits = digits,
+                                    big.mark = ",")
+tab <- function(x, caption = NULL, digits = 2) {
+  z <- knitr::kable(x, caption = caption, digits = digits, row.names = FALSE,
+                   format = if (knitr::is_latex_output()) "latex" else "html",
+                   label = NA, longtable = FALSE, booktabs = TRUE,
+                   format.args = list(big.mark = ","))
+  if (knitr::is_latex_output()) {
+    kableExtra::kable_styling(z, latex_options = "HOLD_position", font_size = 9)
+  } else {
+    kableExtra::kable_styling(z, bootstrap_options = c("striped", "condensed"),
+                            full_width = FALSE, position = "left")
+  }
+}
+labels <- c(ID = "ID", Country = "Country", Population_Size = "Population size",
+  Age = "Age", Gender = "Gender", Smoker = "Smoker",
+  Years_of_Smoking = "Smoking years", Cigarettes_per_Day = "Cigarettes/day",
+  Passive_Smoker = "Passive smoker", Family_History = "Family history",
+  Lung_Cancer_Diagnosis = "Diagnosis", Cancer_Stage = "Cancer stage",
+  Survival_Years = "Follow-up years", Adenocarcinoma_Type = "Adenocarcinoma",
+  Air_Pollution_Exposure = "Air pollution", Occupational_Exposure = "Occupational",
+  Indoor_Pollution = "Indoor pollution", Healthcare_Access = "Healthcare access",
+  Early_Detection = "Early detection", Treatment_Type = "Treatment",
+  Developed_or_Developing = "Development", Annual_Lung_Cancer_Deaths = "Annual deaths",
+  Lung_Cancer_Prevalence_Rate = "Prevalence rate", Mortality_Rate = "Mortality rate")
+```
+
+# Statement of the Business Problem
+
+Our project asks whether the selected lung-cancer dataset can help a healthcare planning team identify patterns in cancer stage, exposure history, treatment, and access to care, and whether it contains suitable outcomes for future prediction. The practical decision is which questions and variables are credible enough to carry into the final modeling phase. We examine all 12 questions from our proposal, audit every original feature, and investigate two more specific follow-up questions.
+
+The dataset supports descriptive comparisons, but several limitations change the interpretation of our original questions. Most importantly, the source describes `Survival_Years` as post-diagnosis **follow-up duration**, and the file has no patient death indicator or censoring information. We therefore report the recorded duration without treating it as established time to death. Our EDA does not establish treatment effectiveness, population prevalence, or clinically valid survival predictions.
+
+## Data source and scope
+
+The supplied CSV comes from the [Kaggle dataset linked in our proposal](https://www.kaggle.com/datasets/aizahzeeshan/lung-cancer-risk-in-25-countries), which credits [Ankush Panday's original dataset](https://www.kaggle.com/datasets/ankushpanday1/lung-cancer-risk-and-trends-across-25-countries). The original page describes web scraping from four health websites but does not identify those websites or provide a traceable clinical cohort, sampling method, or patient-outcome definition. Thus, the proposal's statement that the data are "not synthetic" is **not verified**. The observed anomalies are reasons to investigate provenance, not proof that the data are synthetic. Source pages were checked on November 3, 2026.
+
+One row is presented as an individual record, but several columns are country-level attributes repeated across records. The population unit, prevalence-rate denominator, and mortality-rate denominator are not adequately documented. The analysis uses the supplied values and does not assign unverified units to them.
+
+```{r import-data}
+# Preserve literal "None" categories; only blank or "NA" tokens are missing.
+raw <- read_csv("lung_cancer_prediction_dataset.csv",
+                na = c("", "NA"), show_col_types = FALSE)
+stopifnot(nrow(problems(raw)) == 0)
+overview <- tibble(
+  Records = nrow(raw), Features = ncol(raw),
+  Countries = n_distinct(raw$Country),
+  Diagnosed = sum(raw$Lung_Cancer_Diagnosis == "Yes"),
+  `Diagnosed (%)` = 100 * mean(raw$Lung_Cancer_Diagnosis == "Yes"))
+tab(overview, "Dataset overview")
+```
+
+There are `r fmt(nrow(raw))` records and `r ncol(raw)` original features. The `r fmt(sum(raw$Lung_Cancer_Diagnosis == "Yes"))` diagnosed records represent `r fmt(100 * mean(raw$Lung_Cancer_Diagnosis == "Yes"), 2)`% of the file. This is a **sample proportion**, not a population prevalence estimate. Country sample sizes are nearly equal even though the recorded population sizes differ substantially.
+
+## Roles and organization
+
+The proposal names Reann as Creator, Yoyo Zheng as Interpreter, William Ratliffe and Brandon Bennett as Orators, and Siyao Wu as Deliverer. Because the proposal does not assign question ownership, the role sections below provisionally follow proposal order: Q1-Q2, Q3-Q4, Q5-Q6, Q7-Q8, and Q9-Q10. Q11-Q12 are retained as additional group questions. This arrangement organizes the report and does not assert who originally developed each question. Reann's surname was not supplied.
+
+# Data Quality Report
+
+The following reports cover **all 24 original columns before cleaning**. Count is the number of nonmissing observations; missing count and percentage describe explicit missing values; distinct is the number of observed unique values. Numerical features also have minimum, quartiles, median, mean, maximum, sample standard deviation, and 1.5-IQR outlier counts. Categorical features have cardinality and the two most frequent values with counts and percentages. Percentages for category frequencies use the nonmissing count. Ties are resolved alphabetically. Literal `None` and structural zeros are audited separately rather than silently recoded as missing.
+
+## Numerical features
+
+`ID` is stored numerically but is an identifier, not a quantitative predictor. Population size, annual lung-cancer deaths, and the lung-cancer prevalence rate are country-context fields. Their row-weighted summaries below audit the file; they are not estimates based on independent country observations. The table label "Follow-up years" refers to the original `Survival_Years` column.
+
+```{r numerical-quality}
+num_vars <- names(select(raw, where(is.numeric)))
+numeric_quality <- map_dfr(num_vars, function(v) {
+  x <- raw[[v]]; q <- quantile(x, c(.25, .75), na.rm = TRUE)
+  tibble(Feature = unname(labels[v]), Count = sum(!is.na(x)),
+    Missing = sum(is.na(x)), `Missing (%)` = 100 * mean(is.na(x)),
+    Distinct = n_distinct(x, na.rm = TRUE), Min = min(x, na.rm = TRUE),
+    Q1 = q[1], Median = median(x, na.rm = TRUE), Mean = mean(x, na.rm = TRUE),
+    Q3 = q[2], Max = max(x, na.rm = TRUE), SD = sd(x, na.rm = TRUE),
+    `IQR flags` = sum(x < q[1] - 1.5 * diff(q) |
+                      x > q[2] + 1.5 * diff(q), na.rm = TRUE))
+})
+tab(select(numeric_quality, Feature:Distinct, `IQR flags`),
+    "Numerical completeness, cardinality, and outlier audit", digits = 0)
+tab(select(numeric_quality, Feature, Min:SD),
+    "Numerical distributions in the original file")
+```
+
+There are no explicit missing numerical values. However, both follow-up duration and mortality rate have zero quartiles in the full file because all cancer-negative records have zero values. Consequently, the IQR rule flags every diagnosed record on these two variables. These flags reflect a mixture of applicable and nonapplicable records, not evidence that all diagnosed observations should be removed. Large country populations and death totals can also be legitimate extremes; an IQR flag alone does not justify deletion.
+
+## Categorical features
+
+```{r categorical-quality}
+cat_vars <- names(select(raw, where(is.character)))
+categorical_quality <- map_dfr(cat_vars, function(v) {
+  x <- raw[[v]]
+  f <- tibble(Value = x) %>% filter(!is.na(Value)) %>%
+    count(Value, name = "n") %>% arrange(desc(n), Value)
+  tibble(Feature = unname(labels[v]), Count = sum(!is.na(x)),
+    Missing = sum(is.na(x)), `Missing (%)` = 100 * mean(is.na(x)),
+    Distinct = nrow(f), Mode = f$Value[1], `Mode n` = f$n[1],
+    `Mode (%)` = 100 * f$n[1] / sum(f$n),
+    Second = f$Value[2], `Second n` = f$n[2],
+    `Second (%)` = 100 * f$n[2] / sum(f$n))
+})
+tab(select(categorical_quality, Feature:Distinct),
+    "Categorical completeness and cardinality", digits = 0)
+tab(select(categorical_quality, Feature, Mode:`Second (%)`),
+    "Most frequent and second-most frequent categories")
+```
+
+The 15 categorical columns have no explicit missing values. `Cancer_Stage = None` is structurally consistent with a negative diagnosis, whereas `Treatment_Type = None` appears in both noncases and diagnosed cases and requires a more careful interpretation. Binary-looking labels do not establish clinical validity: for example, the meaning of an adenocarcinoma flag in a cancer-negative record is unclear.
+
+## Consistency and applicability checks
+
+```{r consistency-audit}
+audit <- tibble(
+  Check = c("Duplicated IDs", "Duplicated complete rows",
+    "Additional identical profiles excluding ID",
+    "Smoking duration greater than age",
+    "Cancer-negative with adenocarcinoma Yes",
+    "Diagnosed with treatment None",
+    "Cancer-negative with stage other than None",
+    "Diagnosed with stage None",
+    "Nonsmoker with positive smoking years or cigarettes",
+    "Cancer-negative with nonzero follow-up or mortality"),
+  Count = c(sum(duplicated(raw$ID)), sum(duplicated(raw)),
+    sum(duplicated(select(raw, -ID))),
+    sum(raw$Years_of_Smoking > raw$Age),
+    sum(raw$Lung_Cancer_Diagnosis == "No" & raw$Adenocarcinoma_Type == "Yes"),
+    sum(raw$Lung_Cancer_Diagnosis == "Yes" & raw$Treatment_Type == "None"),
+    sum(raw$Lung_Cancer_Diagnosis == "No" & raw$Cancer_Stage != "None"),
+    sum(raw$Lung_Cancer_Diagnosis == "Yes" & raw$Cancer_Stage == "None"),
+    sum(raw$Smoker == "No" & (raw$Years_of_Smoking > 0 |
+                              raw$Cigarettes_per_Day > 0)),
+    sum(raw$Lung_Cancer_Diagnosis == "No" &
+          (raw$Survival_Years != 0 | raw$Mortality_Rate != 0))))
+tab(audit, "Cross-field data quality checks", digits = 0)
+country_audit <- raw %>% group_by(Country) %>%
+  summarise(n = n(), Access_levels = n_distinct(Healthcare_Access),
+    Death_values = n_distinct(Annual_Lung_Cancer_Deaths),
+    Death_min = min(Annual_Lung_Cancer_Deaths),
+    Death_max = max(Annual_Lung_Cancer_Deaths))
+tab(filter(country_audit, Death_values > 1),
+    "Countries with varying annual death totals", digits = 0)
+context_audit <- map_dfr(c("Population_Size", "Annual_Lung_Cancer_Deaths",
+                          "Lung_Cancer_Prevalence_Rate"), function(v) {
+  counts <- raw %>% group_by(Country) %>%
+    summarise(Distinct = n_distinct(.data[[v]]))
+  tibble(Feature = unname(labels[v]),
+    `Countries varying` = sum(counts$Distinct > 1),
+    `Min distinct` = min(counts$Distinct), `Max distinct` = max(counts$Distinct))
+})
+tab(context_audit, "Within-country variation in contextual numerical fields", digits = 0)
+```
+
+All 25 countries have only one healthcare-access category. Annual death totals are constant within 24 countries, but Myanmar has `r fmt(country_audit$Death_values[country_audit$Country == "Myanmar"])` distinct values across `r fmt(country_audit$n[country_audit$Country == "Myanmar"])` records. The purported country-level prevalence rate has 201 distinct values within every country, spanning 0.50-2.50 in each. There is no observation-year or subgroup-definition column explaining these changes. These contextual fields require verification before use. There are 252 additional identical profiles after excluding ID; identical measured profiles alone do not prove repeated individuals, so they are retained.
+
+# Data Issues and Outline of Proposed Handling Techniques
+
+1. **Unverified provenance and units.** Obtain original source links, sampling information, variable definitions, and the time period for each contextual rate. Until then, treat results as properties of this file and do not present them as clinical or population estimates. The proposal's nonsynthetic claim needs evidence.
+2. **Structurally inapplicable values.** Restrict cancer-stage, treatment, and follow-up analyses to diagnosed records. Keep raw zeros and `None` values unchanged; if creating a combined modeling table, mark inapplicable prognosis values separately from ordinary missingness. Do not median-impute a noncase's follow-up time.
+3. **Impossible smoking duration.** Flag the 6,917 rows with smoking years greater than age, including 498 cases. Set duration to missing only in a new cleaned duration variable. Retain these records for analyses that do not use duration, and perform sensitivity checks if duration enters a later model. Do not guess a corrected duration.
+4. **Ambiguous adenocarcinoma and treatment flags.** Restrict adenocarcinoma comparisons to diagnosed records and verify the 95,711 positive flags in noncases with the source. Keep the 2,297 diagnosed `Treatment_Type = None` records as a separate category labeled "None recorded"; do not assume this establishes no care or missing treatment.
+5. **Outcome definition and limited precision.** Keep `Survival_Years` as the source variable but label it recorded follow-up duration. Multiplication by 12 changes units only; it does not create month-level measurements. Obtain death status, event/censoring dates, and a documented time origin before fitting mortality or survival models. Do not interpret `Mortality_Rate` as a patient's death indicator or validated probability.
+6. **Country-level confounding and inconsistent contextual fields.** Do not sum repeated country death totals across individuals. Verify Myanmar's varying death totals and the 201 different prevalence-rate values within every country against dated source records; do not average away the discrepancies or overwrite them with a guessed value. Exclude `ID` and unverified country-rate variables from patient prediction. Healthcare access is constant within country, and there are no developing-country records with Good access; a full access-by-development comparison is unsupported. Country fixed effects cannot separately identify an access effect in this file. Any future country generalization should use country-grouped validation.
+7. **Unavailable predictors and category definitions.** WHO region and diagnosis method are absent. Do not substitute `Early_Detection` for diagnosis method. `Smoker = No` is a recorded nonsmoker group, not verified lifetime never-smoking. Retain original question wording while qualifying those operational definitions.
+8. **Duplicates, outliers, imbalance, and leakage.** Retain unique IDs and identical profiles unless duplicate identity is established. Review IQR flags by relevant subgroup instead of trimming all extremes. For any later diagnosis classifier, the 4.06% positive class requires sensitivity, precision, PR-AUC, and calibration alongside a baseline; accuracy alone is insufficient. Stage, follow-up duration, and mortality values already encode diagnosis in this file. Exclude these and other postdiagnosis information, including treatment and histology, from a prediagnosis classifier; verify the prediction-time availability of every retained predictor. Otherwise, the model could use the answer indirectly rather than predict it. This does not require rebalancing the current descriptive EDA.
+9. **Future missing-data processing and model evaluation.** No ordinary missing values require imputation now. If a later model uses the cleaned smoking-duration field, learn imputation and scaling within training folds and retain an invalid-duration indicator where appropriate. After this whole-file EDA, future validation must be described honestly as subsequent to exploration; freeze the modeling plan before resampling and prefer new external data for independent confirmation. Do not claim that an untouched test set already exists.
+
+## Reproducible analysis subsets
+
+```{r prepare-analysis}
+dat <- raw %>% mutate(
+  Invalid_smoking_duration = Years_of_Smoking > Age,
+  Smoking_years_clean = if_else(Invalid_smoking_duration,
+                                NA_real_, as.numeric(Years_of_Smoking)),
+  Cancer_Stage = factor(Cancer_Stage,
+    levels = c("None", "Stage 1", "Stage 2", "Stage 3", "Stage 4")),
+  Treatment_Type = factor(Treatment_Type,
+    levels = c("None", "Chemotherapy", "Radiotherapy", "Surgery")),
+  Followup_months = if_else(Lung_Cancer_Diagnosis == "Yes",
+                            12 * Survival_Years, NA_real_))
+cases <- dat %>% filter(Lung_Cancer_Diagnosis == "Yes") %>%
+  mutate(Cancer_Stage = droplevels(Cancer_Stage),
+         Advanced_stage = Cancer_Stage %in% c("Stage 3", "Stage 4"))
+nonsmokers <- cases %>% filter(Smoker == "No")
+smokers <- cases %>% filter(Smoker == "Yes")
+tab(tibble(Subset = c("All records", "Diagnosed", "Diagnosed nonsmokers",
+                      "Diagnosed smokers"),
+           n = c(nrow(dat), nrow(cases), nrow(nonsmokers), nrow(smokers))),
+    "Analysis denominators", digits = 0)
+```
+
+# Creator:Reann Thomas
+
+### Q1: Is there a relationship between age and cigarettes smoked per day among smokers with lung cancer?
+
+```{r}
+q1 <- smokers |>
+  mutate(Age_group = cut(Age,
+                         breaks = c(0, 39, 49, 59, 69, 79, Inf),
+                         labels = c("<40", "40-49", "50-59", "60-69", "70-79", "80+")))
+
+q1_cor <- cor.test(q1$Age, q1$Cigarettes_per_Day)
+
+q1 |>
+  group_by(Age_group) |>
+  summarise(n = n(),
+            Median = median(Cigarettes_per_Day),
+            Mean = mean(Cigarettes_per_Day)) |>
+  tab("Cigarettes per day by age group, diagnosed smokers")
+
+ggplot(q1, aes(x = Age_group, y = Cigarettes_per_Day)) +
+  geom_boxplot(fill = "pink") +
+  labs(title = "Cigarettes per day across age groups",
+       subtitle = paste0("Diagnosed smokers only; correlation = ",
+                         round(q1_cor$estimate, 3), ", p = ", round(q1_cor$p.value, 2)),
+       x = "Age group", y = "Cigarettes per day")
+```
+
+### Q2: What is the relationship between healthcare access and treatment type among the different stages?
+
+```{r}
+props <- cases |>
+  count(Cancer_Stage, Healthcare_Access, Treatment_Type) |>
+  group_by(Cancer_Stage, Healthcare_Access) |>
+  mutate(Percent = 100 * n / sum(n)) |>
+  ungroup()
+
+ggplot(props, aes(x = Healthcare_Access, y = Percent, fill = Treatment_Type)) +
+  geom_col(color = "white") +
+  geom_text(aes(label = paste0(round(Percent), "%")),
+            position = position_stack(vjust = 0.5), size = 3) +
+  facet_wrap(~ Cancer_Stage, nrow = 1) +
+  labs(title = "Treatment mix by healthcare access within each stage",
+       subtitle = "Diagnosed records only",
+       x = "Healthcare access", y = "Percent", fill = "Treatment")
+
+cases |>
+  group_by(Cancer_Stage) |>
+  summarise(p_value = chisq.test(table(Healthcare_Access, Treatment_Type))$p.value) |>
+  tab("Chi-square test of access vs. treatment within each stage", digits = 3)
+```
+
+# Interpreter: Yoyo Zheng
+
+### Q1: What is the relationship between the number of cigarettes the patients have per day and adenocarcinoma?
+
+```{r}
+q3 <- cases %>% mutate(Cigarette_band = cut(Cigarettes_per_Day,
+  breaks = c(-1, 0, 10, 20, 30), labels = c("0", "5-10", "11-20", "21-30"))) %>%
+  group_by(Cigarette_band) %>% summarise(n = n(),
+    `Adenocarcinoma Yes` = sum(Adenocarcinoma_Type == "Yes"),
+    `Adenocarcinoma (%)` = 100 * mean(Adenocarcinoma_Type == "Yes"))
+tab(q3, "Q3. Adenocarcinoma flags by daily cigarette count among cases")
+q3_smokers <- smokers %>% group_by(Adenocarcinoma_Type) %>%
+  summarise(n = n(), `Mean cigarettes/day` = mean(Cigarettes_per_Day),
+            SD = sd(Cigarettes_per_Day))
+tab(q3_smokers, "Q3. Cigarette use within diagnosed smokers")
+```
+
+### Q2: Among never-smokers diagnosed with lung cancer, how are environmental exposures and family history associated with cancer stage at diagnosis?
+
+```{r}
+q4 <- nonsmokers %>% select(Advanced_stage, Air_Pollution_Exposure,
+  Occupational_Exposure, Indoor_Pollution, Family_History) %>%
+  pivot_longer(-Advanced_stage, names_to = "Feature", values_to = "Level") %>%
+  group_by(Feature, Level) %>% summarise(n = n(),
+    `Stage 3-4 n` = sum(Advanced_stage),
+    `Stage 3-4 (%)` = 100 * mean(Advanced_stage)) %>% ungroup() %>%
+  mutate(Feature = unname(labels[Feature]))
+tab(q4, "Q4. Advanced-stage proportions among recorded nonsmokers")
+```
+
+# Orator: Brandon Bennett
+
+### Q1: Among never-smokers diagnosed with lung cancer, do patients exposed to secondhand smoke differ in cancer stage or survival years from those without secondhand-smoke exposure?
+
+```{r}
+library(tidyverse)
+library(scales)
+library(patchwork)
+
+q1 <- nonsmokers |> 
+  mutate(
+    Exposure = factor(
+      Passive_Smoker,
+      levels = c("No", "Yes"),
+      labels = c("Not exposed", "Exposed")
+    ),
+    Cancer_Stage = factor(
+      Cancer_Stage,
+      levels = paste("Stage", 1:4)
+    )
+  )
+
+
+q1_summary <- q1 |> 
+  group_by(Exposure) |> 
+  summarise(
+    n = n(),
+    Advanced_stage_pct =
+      100 * mean(Cancer_Stage %in% c("Stage 3", "Stage 4")),
+    Mean_years = mean(Survival_Years),
+    Median_years = median(Survival_Years),
+    Q1_years = quantile(Survival_Years, 0.25),
+    Q3_years = quantile(Survival_Years, 0.75),
+    SD_years = sd(Survival_Years),
+    .groups = "drop"
+  )
+
+q1_summary
+
+
+stage_summary <- q1 |> 
+  count(Exposure, Cancer_Stage, .drop = FALSE) |> 
+  group_by(Exposure) |> 
+  mutate(Percent = 100 * n / sum(n)) |> 
+  ungroup()
+
+stage_summary
+
+p_stage <- ggplot(q1, aes(x = Exposure, fill = Cancer_Stage)) +
+  geom_bar(position = "fill") +
+  scale_y_continuous(labels = label_percent()) +
+  scale_fill_brewer(palette = "Blues") +
+  labs(
+    title = "Cancer stage by secondhand-smoke exposure",
+    subtitle = "Proportions within each exposure group",
+    x = NULL,
+    y = "Percentage of records",
+    fill = "Cancer stage"
+  ) +
+  theme_minimal()
+
+p_followup <- ggplot(
+  q1, aes(x = Exposure, y = Survival_Years)
+) +
+  geom_boxplot(fill = "steelblue4", alpha = 0.6) +
+  labs(
+    title = "Recorded follow-up by exposure",
+    x = NULL,
+    y = "Recorded follow-up (years)"
+  ) +
+  theme_minimal()
+
+(p_stage + p_followup) +
+  plot_annotation(
+    title = "Diagnosed records classified as nonsmokers",
+    caption = paste(
+      "Source: project lung-cancer dataset.",
+      "Follow-up is not verified time to death."
+    )
+  )
+
+
+ggplot(q1, aes(x = Exposure, y = Survival_Years)) +
+  geom_boxplot(fill = "steelblue4", alpha = 0.6) +
+  facet_wrap(~ Cancer_Stage, ncol = 2) +
+  labs(
+    title = "Does the second hand smoke exposure comparison vary by cancer stage?",
+    subtitle = "Examining effects of second hand smoke on nonsmokers",
+    x = NULL,
+    y = "Recorded follow-up (years)",
+  ) +
+  theme_minimal()
+```
+
+### Q2: Can we predict how many months someone will survive after receiving a lung cancer diagnosis?
+
+```{r}
+library(tidyverse)
+
+ggplot(cases, aes(x = Cancer_Stage, y = Survival_Years)) +
+  geom_boxplot(fill = "steelblue", alpha = 0.6) +
+  labs(
+    title = "Survival years by cancer stage",
+    x = "Cancer stage",
+    y = "Survival years (recorded)"
+  ) +
+  theme_minimal()
+
+
+cases |>
+  select(
+    Survival_Years,
+    Age,
+    Years_of_Smoking,
+    Smoking_years_clean,
+    Cigarettes_per_Day
+  ) |>
+  cor(use = "pairwise.complete.obs") |>
+  round(3)
+
+# Numerical Predictors
+cases |>
+  select(
+    Survival_Years,
+    Age,
+    Years_of_Smoking,
+    Smoking_years_clean,
+    Cigarettes_per_Day
+  ) |>
+  pivot_longer(
+    cols = -Survival_Years,
+    names_to = "Predictor",
+    values_to = "Value"
+  ) |>
+  filter(!is.na(Value), !is.na(Survival_Years)) |>
+  ggplot(aes(x = Value, y = Survival_Years)) +
+  geom_count(alpha = 0.6) +
+  scale_size_area(max_size = 5) +
+  geom_smooth(method = "lm", se = FALSE, color = "red") +
+  facet_wrap(~ Predictor, scales = "free_x", ncol = 2) +
+  labs(
+    title = "Numerical predictors and survival years",
+    subtitle = "Showing correlation", 
+    x = "Predictor value",
+    y = "Survival years (recorded)",
+    size = "Records"
+  ) +
+  theme_minimal()
+
+
+# Categorical predictors versus survival years
+cases |>
+  select(
+    Survival_Years,
+    Air_Pollution_Exposure,
+    Early_Detection,
+    Treatment_Type,
+    Healthcare_Access
+  ) |>
+  mutate(across(-Survival_Years, as.character)) |>
+  pivot_longer(
+    cols = -Survival_Years,
+    names_to = "Predictor",
+    values_to = "Category"
+  ) |>
+  filter(!is.na(Category), !is.na(Survival_Years)) |>
+  mutate(
+    Category = factor(
+      Category,
+      levels = c(
+        "Low", "Medium", "High",
+        "No", "Yes",
+        "None", "Chemotherapy", "Radiotherapy", "Surgery",
+        "Poor", "Good"
+      )
+    )
+  ) |>
+  ggplot(aes(x = Category, y = Survival_Years)) +
+  geom_boxplot(fill = "steelblue", alpha = 0.6) +
+  facet_wrap(~ Predictor, scales = "free_x", ncol = 2) +
+  labs(
+    title = "Categorical predictors and survival years",
+    x = NULL,
+    y = "Survival years (recorded)"
+  ) +
+  theme_minimal() +
+  theme(axis.text.x = element_text(angle = 30, hjust = 1))
+```
+
+# Deliverer: Siyao Wu
+
+### Q1: How does recorded follow-up duration vary across different lung cancer stages? (Original question: What is the relationship between cancer stage and survival months?)
+
+```{r}
+cases |>
+  ggplot(aes(x = Cancer_Stage,
+             y = Survival_Years,
+             fill = Cancer_Stage)) +
+  geom_boxplot() +
+  labs(
+    title = "Follow-up Duration by Cancer Stage",
+    x = "Cancer Stage",
+    y = "Follow-up Years"
+  ) +
+  theme_minimal()
+```
+Analysis: The analysis shows that recorded follow-up duration is relatively similar across the four cancer stages. The mean follow-up duration ranges from approximately 5.42 to 5.60 years, with no clear decreasing trend as cancer stage advances. However, because the dataset records follow-up duration rather than confirmed time to death, these results cannot establish a relationship between cancer stage and actual survival.
+
+### Q2: How does recorded follow-up duration vary by healthcare access and country development status among patients diagnosed with lung cancer? (Original question: Among patients diagnosed with lung cancer, is healthcare access associated with survival years, and does this relationship differ between developed and developing countries?)
+
+```{r}
+cases |>
+  ggplot(aes(x = Healthcare_Access,
+             y = Survival_Years,
+             fill = Developed_or_Developing)) +
+  geom_boxplot() +
+  labs(
+    title = "Follow-up Duration by Healthcare Access",
+    x = "Healthcare Access",
+    y = "Follow-up Years",
+    fill = "Development Status"
+  ) +
+  theme_minimal()
+```
+Analysis: The analysis shows relatively small differences in average follow-up duration across the observed healthcare access and country development groups, since the plot only shows that the median of follow-up years in developed country with poor healthcare access is greater than the median of follow-up years in developing country with poor healthcare access. However, all diagnosed patients in developing countries are classified as having poor healthcare access, making it impossible to compare good and poor healthcare access within developing countries. Therefore, the dataset does not provide sufficient information to determine whether the relationship between healthcare access and actual survival differs by development status.
+
+# Follow-up Questions
+
+### New Questions Based Off Initial Investigation
+
+- Q1: WRITE_QUESTION_HERE
+- Q2: WRITE_QUESTION_HERE
+- Q3: WRITE_QUESTION_HERE 
+- Q4: WRITE_QUESTION_HERE
+
+### Investigation of Follow-up Questions
+
+GIVE WHAT 2 QUESTIONS YOU ATTEMPTED TO INVESTIGATE FURTHER IN COMPLETE SENTENCES (*Example:* Our group decided to investigate Q2 and Q4 in further detail.)
+
+SHOW AT LEAST 2 TABLES OR FIGURES BELOW THAT EXPLORE ANSWERS FOR THE QUESTIONS YOU ARE INVESTIGATING FURTHER.
+
+```{r}
+#
+```
+
+```{r}
+#
+```
+
+# Summary
+
+GIVE A 2 PARAGRAPH SUMMARY. 
+
+PARAGRAPH 1 SHOULD DESCRIBE WHAT YOU LEARNED ABOUT YOUR DATA FROM INVESTIGATING THE INITIAL QUESTIONS. DID YOU FIND ANYTHING UNUSUAL IN YOUR DATA? DID ANYTHING SURPRISE YOU? WHICH OF THE INITIAL QUESTIONS WERE HELPFUL IN LEADING YOU TO MORE QUESTIONS?
+
+PARAGRAPH 2 SHOULD SUMMARIZE WHAT YOU LEARNED FROM INVESTIGATING THE FOLLOW-UP QUESTIONS. WHY ARE THESE FOLLOW-UP QUESTIONS INTERESTING FOR INVESTIGATION? DESCRIBE THE TABLES/FIGURES YOU USED TO EXPLORE ANSWERS TO THESE FOLLOW-UP QUESTIONS? WHAT DID YOU LEARN FROM THE TABLES/FIGURES REGARDING THE FOLLOW-UP QUESTIONS YOU PROPOSED?
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+

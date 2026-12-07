@@ -1,0 +1,5 @@
+Tuning target,Actual recall,Diagnoses found,Diagnoses missed,False alarms,All records flagged,Diagnoses among flags
+80%,81.8%,"1,173",261,"20,187","21,360 (60.5%)",5.5%
+90%,90.2%,"1,294",140,"27,024","28,318 (80.2%)",4.6%
+95%,94.6%,"1,357",77,"30,270","31,627 (89.6%)",4.3%
+99%,98.7%,"1,416",18,"33,192","34,608 (98.0%)",4.1%

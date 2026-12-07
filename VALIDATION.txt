@@ -1,0 +1,31 @@
+Validation of the combined full-analysis notebook, December 2, 2026
+
+1. Full R code extracted from the delivered Rmd and parsed successfully.
+2. All 71 R chunk names are unique; no absolute machine paths or external
+   helper-script calls are required by the notebook.
+3. All 34 retained Q1 analysis chunks other than setup match the source
+   Question1_Analysis.Rmd exactly. The obsolete optional companion-paper
+   render chunk was removed. Setup changes only support the new filename.
+4. All eight Q2 function-definition chunks match the executed full Q2
+   analysis source exactly. The call now uses the shared data_file parameter
+   and writes to question2_results/.
+5. A temporary verification copy completed rendering all 71 chunks using
+   the previously fitted objects for the three long Q1 fitting chunks and
+   previously completed Q2 results. Other calculations ran in sequence.
+   The delivered Rmd contains the original full fitting code, not these
+   temporary substitutions. The full model search was not refitted here.
+6. The 16-row descriptive table matches every cell of the current paper.
+   Q2 development counts reproduce 7,168 diagnosed records: 5,114 No flags
+   and 2,054 Yes flags.
+7. The additional Q1 calculations reproduce current saved validation AUC,
+   historical family measures, and main validation measures to 1e-12.
+   All 26 selected-policy confusion checks and all four retained-target
+   confusion checks pass.
+8. Q2 summary measures were independently recalculated from saved outer
+   assessment probabilities by the notebook and match to 1e-10.
+9. Independent read-only assembly review found no substantive variable
+   collisions, missing helper files, or output-path conflicts.
+
+The supplied dataset is unchanged. Software changes can affect future
+fits; reference results and original session information are included
+separately and are never loaded by the analysis notebook.

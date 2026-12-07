@@ -1,0 +1,276 @@
+---
+title: "Final Paper"
+author: "STOR 320.002 — Group 7"
+date: "December 02, 2026"
+output:
+  html_document:
+    self_contained: true
+    toc: false
+    theme: readable
+    highlight: null
+    mathjax: null
+    css: paper_style.css
+---
+
+<!-- Editable final-paper source. Keep this Rmd, paper_style.css, tables/,
+and figures/ together. Knitting uses the saved results and figures; it does
+not refit the models. The full model-fitting code is in the separate
+Final_Paper_All_Analyses.Rmd notebook. -->
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = FALSE, message = FALSE, warning = FALSE)
+
+paper_table <- function(path, caption, attributes, align) {
+  saved_table <- read.csv(path, check.names = FALSE, colClasses = "character",
+                          na.strings = NULL, fileEncoding = "UTF-8")
+  table_html <- knitr::kable(saved_table, format = "html", caption = caption,
+               table.attr = attributes, align = align, escape = TRUE,
+               row.names = FALSE)
+  # Formatting only: the underlying saved values are unchanged.
+  variable_names <- c(
+    "Lung_Cancer_Diagnosis",
+    "Early_Detection",
+    "Smoker",
+    "Age",
+    "Gender",
+    "Cigarettes_per_Day",
+    "Years_of_Smoking",
+    "Smoking_years_clean",
+    "Passive_Smoker",
+    "Family_History",
+    "Air_Pollution_Exposure",
+    "Occupational_Exposure",
+    "Indoor_Pollution",
+    "Country",
+    "Healthcare_Access",
+    "Developed_or_Developing",
+    "ID",
+    "Pack-year proxy"
+  )
+  for (variable in variable_names) {
+    pattern <- paste0("(?<![[:alnum:]_])", variable, "(?![[:alnum:]_])")
+    table_html <- gsub(pattern, paste0("<strong>", variable, "</strong>"),
+                       table_html, perl = TRUE)
+  }
+  knitr::asis_output(table_html)
+}
+```
+
+# INTRODUCTION
+
+Healthcare organizations have limited time and resources for reviewing patient records and planning follow-up. **Smoking status** is a useful starting point for studying recorded lung cancer diagnoses, but this dataset also includes **age**, **gender**, **family history**, environmental exposures, and country information. We wanted to know whether these additional characteristics improve prediction enough to justify the added complexity. Using 220,632 records from 25 countries, we organized our work around two questions.
+
+**Question 1: What do additional characteristics and more complex models add beyond smoking status when identifying recorded lung-cancer diagnoses?** Our first look showed that 7.07% of smokers have a recorded diagnosis, compared with 2.05% of nonsmokers. That gap makes smoking an obvious starting point. We compared combinations of recorded characteristics and 43 settings across 18 approaches, including simple benchmarks, to examine whether extra information or more complex models improved prediction. We first fixed review capacity at 10%, then examined the workload needed to reach about 80% detection.
+
+**Question 2: Among diagnosed records, do individual characteristics improve prediction of recorded early-detection status beyond healthcare access alone?** A public-health organization with limited outreach funding might want to investigate which groups have lower recorded early-detection rates and whether collecting more detailed individual information would help. We use the field **Early_Detection** and compare models using demographics, smoking history, and environmental exposures with a simple model using only the country-level healthcare-access category. We tested 16 classification model families, including neural networks. The goal is to understand patterns in the recorded flag, whose definition and timing are not documented well enough to establish whether a person was diagnosed late.
+
+These questions are relevant to hospitals, public-health agencies, and researchers deciding how to use limited review time and outreach funding, and whether collecting additional data is worth the cost.
+
+# DATA
+
+We used the lung cancer file from [the Kaggle listing cited in our proposal](https://www.kaggle.com/datasets/aizahzeeshan/lung-cancer-risk-in-25-countries). Our earlier project documentation attributes its source to [Ankush Panday's dataset](https://www.kaggle.com/datasets/ankushpanday1/lung-cancer-risk-and-trends-across-25-countries). We could not verify the original clinical collector, sampling method, observation dates, or whether the records represent real patients rather than synthetic examples. Each row is presented as an individual record. The file contains 220,632 records and 24 columns, including **ID**, from 25 countries. Despite different country populations, each country has roughly 8,800–9,000 records. Only 8,961 records (4.06%) have a lung-cancer diagnosis; this describes the file rather than population disease rates. Several country-level fields repeat within countries. There are also 252 additional repeated profiles after their first occurrences, involving 504 records with identical non-**ID** measurements. We retain them because matching measurements do not establish that the same person appears twice.
+
+::: revision-table-wrap
+```{r paper-table-01, results="asis"}
+paper_table("tables/table_01.csv",
+  caption = "Table 1. Variables and their roles in Questions 1 and 2. Numerical summaries describe all 220,632 records unless another population is stated. Smoking-duration summaries use the raw field; the models use its cleaned version.",
+  attributes = "id=\"paper-data-summary\" class=\"table table-striped table-hover table-condensed\" style=\"color: black; margin-left: auto; margin-right: auto;\"",
+  align = c("l", "l", "l", "l", "l"))
+```
+:::
+
+Question 1 uses records with and without a diagnosis. Its response is **Lung_Cancer_Diagnosis**, coded 1 for Yes and 0 for No. The retained model uses **age**, recorded **gender**, **smoking status**, **cigarettes per day**, **cleaned smoking duration**, **passive-smoking exposure**, **family history**, **air pollution**, **occupational exposure**, **indoor pollution**, a **pack-year proxy**, and **Country**: 12 inputs in total. **Smoking status** alone is the simple benchmark. We also tested **Healthcare_Access** and **Developed_or_Developing** as alternatives to country information; neither is an input to the retained model. The Results section distinguishes the samples used for the 10% review limit and the later detection-target comparisons.
+
+Question 2 uses 7,168 diagnosed development records, a subset of the 8,961 diagnosed records summarized in Table 1. Of these, 5,114 have **Early_Detection** = No and 2,054 have Yes. No is coded 1 and means not flagged as detected early; Yes is coded 0. This flag is not cancer **stage**, and No does not establish a delayed diagnosis. The full models use the same ten individual characteristics and **pack-year proxy** as Q1, plus **Healthcare_Access**, again giving 12 inputs. The benchmark uses **Healthcare_Access** alone. **Country** defines the assessment groups but is not a Q2 predictor; **development status** is also excluded. **Healthcare access** is constant within each country, so it describes broad context rather than an individual's barriers to care.
+
+The file contains 6,917 smoking durations greater than the person's **age**. In both analyses, we mark these values as missing and replace them with the median valid duration among smokers in the applicable fitting sample; recorded nonsmokers retain zero durations. The result is **Smoking_years_clean**. The **pack-year proxy** is **cigarettes per day** / 20 × **cleaned smoking years**, an approximation because current use may not reflect lifetime habits. Cleaning, scaling, and any principal components are learned only from fitting records. Both analyses exclude **stage**, **treatment**, **subtype**, **follow-up years**, and **mortality**. These could reveal the diagnosis in Q1; Q2 focuses on individual characteristics and access. Q1 also excludes **Early_Detection** because its availability before diagnosis is unclear. **ID** only tracks records; **population size** is omitted as a country identifier. **Annual deaths** and **country prevalence** are excluded because their definitions and timing are unclear. Excluding these fields does not establish that they are medically unimportant.
+
+```{r paper-figure-01, out.width="100%", fig.cap="Figure 1. Recorded lung-cancer diagnosis rate by **smoking status**. The dashed line shows the overall rate (4.06%).", fig.alt="Figure 1. Recorded lung-cancer diagnosis rate by smoking status. The dashed line shows the overall rate (4.06%)."}
+knitr::include_graphics("figures/figure_01.png")
+```
+
+Figure 1 shows the imbalance in **Question 1**: recorded diagnoses are about 3.5 times as common among recorded smokers (7.07%) as among recorded nonsmokers (2.05%), but uncommon overall. This makes smoking a useful benchmark and explains why accuracy alone is insufficient. A recorded No smoking label does not establish whether someone smoked in the past. **Question 2 has a different outcome and balance:** 71.3% of its development records have a No early-detection flag. Its fixed 0.5 classification cutoff compares early-detection predictions; it does not use Q1's 80% diagnosis-detection target.
+
+# RESULTS
+
+## Question 1: What do additional characteristics and more complex models add beyond smoking status when identifying recorded lung-cancer diagnoses? {#question-1-which-variables-add-useful-information-beyond-smoking-status-and-do-more-complex-models-predict-a-recorded-lung-cancer-diagnosis-better-than-smoking-status-alone}
+
+Among the 220,632 records in our lung cancer dataset, recorded diagnoses were more common among smokers, making **smoking status** our starting point for deciding which records to review first. Because only 4.06% had a diagnosis, predicting “No” for everyone would yield nearly 96% accuracy while finding zero diagnoses. We asked: if reviewers could examine only 10% of records, which approach would find the most diagnoses? We compared 43 settings across 18 approaches using five-fold cross-validation on 20,000 development records. **Smoking status** alone ranked first overall. Lasso logistic regression was the best-performing approach that began with multiple inputs and passed the fitting checks ([Supplementary Table A1](#q1-supplement)). Of its 36 encoded predictor terms, including indicators for individual countries, lasso gave only **smoking status** a nonzero weight. On the 44,128 reserved records, each approach could flag 4,412 for review. Lasso and **smoking status** alone each found 301 of 1,793 diagnoses (16.8%), compared with 152 for one fixed random ordering.
+
+We then asked how many records reviewers would need to examine to find about 80% of diagnoses. We used 105,901 records to train models, 35,301 to choose settings and score cutoffs (the tuning sample), and 35,302 separate records to assess the chosen approaches. A cutoff is the minimum score that flags a record for review. We first compared 36 combinations of models and training approaches, including ordinary logistic regression, lasso, random forests, boosted trees, and simple benchmarks. For each training approach, we chose a model targeting 85% detection on the tuning sample. All selected models were logistic regressions. We then set a separate cutoff for each to target 80% detection on that same tuning sample. A second comparison tested 26 combinations of predictors and model settings at the 80% target. [Supplementary Table A2](#q1-supplement) reports the tuning results for the four model types. Tables 2 and 3 show workload and performance on the separate assessment records.
+
+::: q1-table-wrap
+```{r paper-table-02, results="asis"}
+paper_table("tables/table_02.csv",
+  caption = "Table 2. Workload at cutoffs targeting 80% detection on the tuning sample. All approaches were assessed on the same 35,302 records, including 1,434 diagnoses. A false alarm is a flagged record without a diagnosis. During training, upsampling repeats diagnosed records, downsampling uses fewer records without a diagnosis, and class weighting gives diagnoses more influence. Ratios give records without a diagnosis per diagnosed record.",
+  attributes = "id=\"q1-validation-workload\" class=\"table table-striped table-condensed\"",
+  align = c("l", "l", "l", "l", "l"))
+```
+:::
+
+::: q1-table-wrap
+```{r paper-table-03, results="asis"}
+paper_table("tables/table_03.csv",
+  caption = "Table 3. Performance for the same records and cutoffs as Table 2. Accuracy counts all correct classifications. Sensitivity (recall) is the percentage of diagnoses found, specificity is the percentage of records without a diagnosis left unflagged, and precision is the percentage of flagged records with a diagnosis. ROC AUC measures ranking from chance (0.5) to perfect (1.0). Smoking priority uses the original smoking-only scores for AUC and random ordering within groups for review.",
+  attributes = "id=\"q1-validation-metrics\" class=\"table table-striped table-condensed\"",
+  align = c("l", "l", "l", "l", "l", "l"))
+```
+:::
+
+After reviewing these comparisons, we selected ordinary logistic regression with all 12 inputs and the original class proportions as our reference model. At the 80% target, it found only three more diagnoses and produced 109 more false alarms than prioritizing smokers and ordering records randomly within each smoking group. Removing **country** reduced the share flagged from 60.5% to 60.4% and found 18 fewer diagnoses with 15 fewer false alarms. Both paired 95% uncertainty intervals—for the changes in diagnoses found and false alarms after removing **country**—included zero, giving little evidence that **country** improved prioritization at this cutoff. Removing the direct smoking-history variables raised the share flagged to 76.7% at similar detection. Smoking history helped narrow the review list, although these comparisons tell us little about each input’s individual contribution.
+
+At the 80% target, the reference model found 1,173 of 1,434 recorded diagnoses (81.8%) and missed 261. The 95% interval for detection was 79.7%–83.8% and captures only part of the uncertainty because we examined these results when selecting the model. It flagged 60.5% of assessment records and produced 20,187 false alarms. Only 5.5% of flagged records had a diagnosis (precision), specificity was 40.4%, and accuracy was 42.1%. The earlier 10% review comparison used different records and a different flagging rule, which limits direct comparisons of accuracy and specificity. Figure 2 shows why we kept 80% as the main target. Lowering the cutoff to target 99% detected 1,416 diagnoses (98.7%) but flagged 98.0% of records. That gained 243 diagnoses at the cost of 13,005 additional false alarms, or about 54 extra false alarms per additional diagnosis. The lower cutoff expanded the review list while preserving the model’s ranking. [Supplementary Table A3](#q1-target-details) gives the exact counts at all four targets.
+
+```{r paper-figure-02, out.width="100%", fig.cap="Figure 2. Records flagged by the full logistic model at four detection targets. Each bar separates diagnoses found from false alarms. Labels show the percentage of all 35,302 validation records flagged.", fig.alt="Figure 2. Records flagged by the full logistic model at four detection targets. Each bar separates diagnoses found from false alarms. Labels show the percentage of all 35,302 validation records flagged."}
+knitr::include_graphics("figures/figure_02.png")
+```
+
+**Answer to Question 1:** **Smoking status** provided most of the useful information for prioritizing records in the comparisons we tested. Lasso matched **smoking status** alone under the 10% review limit, and the full logistic model offered little practical improvement over smoking priority at the 80% detection target. Finding about 80% of recorded diagnoses required reviewing about 60% of records. To see whether that trade-off holds on new records, we would choose the model, cutoff, and acceptable workload in advance and evaluate them on independent data. It is important to note that these findings describe diagnoses already recorded in this dataset.
+
+
+## Question 2: Do individual characteristics improve prediction of recorded early-detection status beyond healthcare access alone? {#question-2-early-detection}
+
+For the outreach-planning question, we analyzed 7,168 diagnosed development records: 5,114 with **Early_Detection** = No and 2,054 with Yes. We coded No as 1, meaning not flagged as detected early, and Yes as 0. This predicts the stored label; it does not establish when a diagnosis occurred or whether someone needs a screening test. **Healthcare access** is labeled Good or Poor and is the same for every record within a country. Figure 3 shows the main pattern: 80.0% of diagnosed development records in the Poor-access group had a No flag, compared with 37.9% in the Good-access group. These are associations in this file, not evidence that **healthcare access** caused the difference.
+
+```{r paper-figure-03, out.width="100%", fig.cap="Figure 3. Share of diagnosed development records with **Early_Detection** = No by country-level healthcare-access category. No means not flagged as detected early; it does not establish a delayed diagnosis.", fig.alt="No early-detection flag in 559 of 1,473 Good-access records (37.9%) and 4,555 of 5,695 Poor-access records (80.0%)."}
+knitr::include_graphics("figures/figure_03.png")
+```
+
+We compared 16 classification model families and 41 sets of settings with healthcare-access-only logistic regression and a no-input benchmark that assigns everyone the training proportion of No flags. Each full model used the same 12 input fields described in the Data section. Our main evaluation held out entire countries in five rounds. Within each round, three further groups of training countries were used to select model settings; the assessment countries had no role in those choices. Cleaning, scaling, and any principal components were learned from the fitting records only. We selected settings using probability error (Brier score), the average squared difference between predicted probabilities and the recorded outcomes. Lower is better. We also repeated the comparison with random record groups. These are exploratory internal comparisons: earlier work informed the choice of response, and the remaining 1,793 diagnosed records were excluded from this comparison.
+
+**Healthcare access** alone achieved 76.3% accuracy and an AUC of 0.668, compared with 71.3% accuracy and AUC 0.500 for the no-input benchmark. Table 4 compares every model at the same 0.5 cutoff: a record is predicted No when its estimated probability of No is at least 50%. Here, recall means the percentage of No flags found, rather than the percentage of diagnoses found in Question 1. **Healthcare access** alone found 89.1% of No flags and correctly identified 44.5% of Yes flags. Of the records it predicted No, 80.0% were recorded as No. Thus, its high recall came with many Yes records incorrectly classified as No. Predicting No for everyone would find all No flags but correctly identify none of the Yes flags.
+
+::: q2-table-wrap
+```{r paper-table-04, results="asis"}
+paper_table("tables/table_04.csv",
+  caption = "Table 4. Country-held-out performance on the same 7,168 diagnosed development records. No is the positive outcome. Recall finds No flags; specificity identifies Yes flags. All classifications use a 0.5 cutoff. Lower probability error and higher AUC are better. F1 combines precision and recall. Model abbreviations: SVM = support vector machine; LDA/QDA = linear/quadratic discriminant analysis; kNN = k-nearest neighbors; PCA = principal component analysis.",
+  attributes = "id=\"q2-main-metrics\" class=\"table table-striped\"",
+  align = c("l", "l", "l", "l", "l", "l", "l", "l"))
+```
+:::
+
+The decision tree tied **healthcare access** alone in probability error (0.17565). Every other model family had slightly or substantially higher average error; the linear and polynomial support-vector models had slightly higher error before rounding and were effectively tied with the benchmark at the precision shown in Table 4. The neural network had similar accuracy (76.3%) but worse probability error (0.19580). We also tested an overall selection rule that could choose any model or either benchmark using training results alone. It chose **healthcare access** alone in two of the five rounds and had slightly higher assessment error (0.17585), despite a slightly higher AUC (0.673). Figure 4 shows the paired comparisons. The random-group comparison gave similar results: **healthcare access** alone had 76.3% accuracy and AUC 0.668. [Supplementary Tables B1--B3](#q2-supplement) provide the random-group results, additional performance measures, and exact error counts. All models completed fitting and passed the fitting checks.
+
+```{r paper-figure-04, out.width="100%", fig.cap="Figure 4. Change in probability error relative to **healthcare access** alone on the same held-out countries. Positive values favor the full model. Points show the weighted mean percentage reduction across five assessment groups; lines show the group-to-group range, not confidence intervals.", fig.alt="Decision tree ties healthcare access alone; other full model families have higher average probability error. Neural network has the largest increase in error."}
+knitr::include_graphics("figures/figure_04.png")
+```
+
+**Answer to Question 2:** In the settings we tested, adding individual characteristics did not improve probability accuracy beyond the country-level access category. When we compared people *within the same held-out country*, the highest sample-size-weighted mean within-country AUC across model families was only 0.508, close to chance. The useful signal therefore describes broad group differences, not reliable individual ranking. For an organization considering additional data collection, these results do not yet justify collecting the 10 additional individual characteristics and deriving the **pack-year proxy** for this prediction task. We would keep **healthcare access** alone as the clearest benchmark and investigate the group differences further. Before using a model to allocate outreach, we would need a verified definition of early detection, documented diagnosis dates, individual access measures, and an independent patient sample. This finding does not show that the other characteristics are medically unimportant.
+
+# CONCLUSION
+
+In this project, we built and compared different predictive models to address two research questions: whether additional characteristics and more complex models improve the identification of recorded lung cancer diagnoses beyond **smoking status** alone, and whether individual characteristics improve the prediction of recorded early-detection status beyond **healthcare access** alone. For our first research question, we found that overall accuracy alone was insufficient for evaluating model performance, particularly given the highly imbalanced nature of our dataset. Although predicting no diagnosis for every observation would achieve an accuracy of approximately 96%, it would fail to identify any recorded lung cancer diagnoses. By prioritizing recall and adjusting classification thresholds, our selected logistic regression model identified 81.8% of recorded diagnoses, despite achieving a lower overall accuracy of 42.1%. It flagged 60.5% of records and generated 20,187 false alarms; only 5.5% of flagged records had a recorded diagnosis. The full logistic regression model identified only three additional diagnoses compared with the smoking-only benchmark while producing 109 additional false alarms, suggesting that additional predictors and model complexity offered limited practical improvement. These findings highlight the importance of balancing detection performance with the practical costs of false alarms. For our second research question, none of the 16 classification model families meaningfully improved probability accuracy beyond the healthcare-access-only benchmark, which achieved a Brier score of 0.17565, an accuracy of 76.3%, and an AUC of 0.668. Together, these findings highlight the importance of selecting appropriate evaluation metrics, identifying informative predictors, and aligning modeling strategies with specific research objectives rather than simply maximizing accuracy or model complexity.
+
+These results matter because healthcare organizations and public health agencies often operate with limited financial resources, personnel, and time. In the context of lung cancer screening, failing to identify individuals who have cancer could delay further examination and potentially reduce opportunities for timely intervention. Therefore, prioritizing recall over overall accuracy may be particularly valuable when the consequences of missing a diagnosis are substantial. However, increasing recall by lowering the classification threshold can also increase the number of false alarms and the demand for medical resources. These results illustrate why future screening tools should be evaluated using both detection and workload; they do not establish clinical screening performance or safe thresholds. For our second research question, the substantial differences in recorded early-detection status between healthcare-access groups highlight the importance of further investigating healthcare accessibility in public health planning. Public health agencies could use these findings to guide investigations into barriers to early detection and inform the development of more targeted healthcare initiatives. Researchers and data scientists could also use these insights to establish meaningful performance benchmarks, prioritize informative data collection, and develop predictive models that better reflect real-world healthcare objectives.
+
+However, our research has several important limitations. The classification models in our first question predicted existing recorded diagnoses rather than future lung cancer risk, while those in our second question predicted recorded early-detection status rather than clinically verified delayed diagnoses. Despite exploring a wide range of modeling approaches, sampling strategies, and predictor combinations, the available variables provided limited additional predictive information beyond the selected benchmarks. Additionally, because the assessment results in our first question informed the selection of the reference model, further independent validation is needed to determine whether the observed performance generalizes to new populations. Our findings should therefore not be interpreted as evidence of causal relationships or clinical effectiveness. Nevertheless, these limitations open several promising directions for future investigation. Future studies could incorporate verified longitudinal patient records, more detailed clinical measurements, documented diagnosis dates, and individual measures of healthcare accessibility, such as insurance coverage, travel distance to healthcare facilities, and access to screening services. Future work could extend our class-weighting comparisons by choosing weights and thresholds from prespecified costs of missed diagnoses and unnecessary follow-up. Multilevel modeling could offer additional insights into the relationships between individual characteristics and broader healthcare conditions. Independent external validation and predefined acceptable false-alarm thresholds could further support the development of reliable and practically useful predictive tools. Ultimately, our research provides a foundation for future studies to explore how appropriate evaluation metrics, informative data, and effective modeling strategies can work together to support more accurate, efficient, and accessible healthcare decision-making.
+
+
+# SUPPLEMENT: QUESTION 1 MODEL COMPARISONS {#q1-supplement}
+
+::: q1-table-wrap
+```{r paper-table-05, results="asis"}
+paper_table("tables/table_05.csv",
+  caption = "Table A1. Five-fold comparison on 20,000 development records with a 10% review limit. Of 43 settings across 18 approaches, 39 returned results. Nearest neighbors could not run. Probability-estimation problems excluded the linear and polynomial support-vector models from selection.",
+  attributes = "id=\"q1-historical-metrics\" class=\"table table-striped table-condensed\"",
+  align = c("l", "l", "l", "l", "l", "l", "l"))
+```
+:::
+
+::: q1-table-wrap
+```{r paper-table-06, results="asis"}
+paper_table("tables/table_06.csv",
+  caption = "Table A2. Four model types compared at the 80% detection target on 35,301 tuning records. All five configurations found 1,148 diagnoses. Rows differ in model type and training approach. Tables 2 and 3 report results on separate assessment records.",
+  attributes = "id=\"q1-tuning-metrics\" class=\"table table-striped table-condensed\"",
+  align = c("l", "l", "l", "l", "l", "l", "l"))
+```
+:::
+
+::: q1-table-wrap
+```{r paper-table-07, results="asis"}
+paper_table("tables/table_07.csv",
+  caption = "Table A3. Detection and review workload for the same reference logistic model at four cutoffs chosen on the tuning sample. Observed detection rates are based on 1,434 diagnoses among 35,302 assessment records.",
+  attributes = "id=\"q1-target-details\" class=\"table table-striped table-condensed\"",
+  align = c("l", "l", "l", "l", "l", "l", "l"))
+```
+:::
+
+# SUPPLEMENT: QUESTION 2 MODEL COMPARISONS {#q2-supplement}
+
+These tables support the early-detection comparison. In every table, No is the positive outcome and Yes is the negative outcome. The main evaluation keeps whole countries out of training; the secondary evaluation separates individual records randomly. All methods use the same records within each design.
+
+<details>
+<summary>Show the random-group comparison</summary>
+
+::: q2-table-wrap
+```{r paper-table-08, results="asis"}
+paper_table("tables/table_08.csv",
+  caption = "Table B1. Random-group comparison using the same 7,168 development records. The primary country-held-out comparison appears in Table 4.",
+  attributes = "id=\"q2-random-metrics\" class=\"table table-striped\"",
+  align = c("l", "l", "l", "l", "l", "l", "l", "l"))
+```
+:::
+
+</details>
+
+<details>
+<summary>Show additional performance measures</summary>
+
+Balanced accuracy gives equal weight to No-flag recall and Yes-flag specificity. Average precision summarizes the precision--recall relationship across cutoffs. Log loss measures probability error, with lower values preferred. The Matthews correlation coefficient (MCC) summarizes all four correct and incorrect classification counts; a dash means it is undefined. Negative predictive value is the share of predicted Yes labels that are recorded as Yes.
+
+::: q2-table-wrap
+```{r paper-table-09, results="asis"}
+paper_table("tables/table_09.csv",
+  caption = "Table B2. Additional country-held-out measures. False positives are Yes records incorrectly predicted No; false negatives are No records incorrectly predicted Yes.",
+  attributes = "id=\"q2-extra-metrics\" class=\"table table-striped\"",
+  align = c("l", "l", "l", "l", "l", "l", "l", "l"))
+```
+:::
+
+</details>
+
+<details>
+<summary>Show exact correct and incorrect predictions</summary>
+
+::: q2-table-wrap
+```{r paper-table-10, results="asis"}
+paper_table("tables/table_10.csv",
+  caption = "Table B3. Country-held-out confusion counts. Each row totals 7,168 records.",
+  attributes = "id=\"q2-confusion-counts\" class=\"table table-striped\"",
+  align = c("l", "l", "l", "l", "l"))
+```
+:::
+
+</details>
+
+<details>
+<summary>Show model settings</summary>
+
+The comparison uses classification methods from class. Principal components followed by logistic regression combines two class methods, and the polynomial support-vector model extends the class examples. Ordinary linear regression, principal component regression (PCR), and partial least squares regression (PLS) are not used directly because the response is binary.
+
+::: q2-table-wrap
+```{r paper-table-11, results="asis"}
+paper_table("tables/table_11.csv",
+  caption = "Table B4. The 41 candidate settings across 16 classification families. This is a bounded comparison, not an exhaustive search.",
+  attributes = "id=\"q2-model-settings\" class=\"table table-striped\"",
+  align = c("l", "l", "l"))
+```
+:::
+
+</details>
+
+<details>
+<summary>Show settings selected within each training sample</summary>
+
+::: q2-table-wrap
+```{r paper-table-12, results="asis"}
+paper_table("tables/table_12.csv",
+  caption = "Table B5. Settings chosen using the inner country-held-out groups, before the corresponding assessment predictions.",
+  attributes = "id=\"q2-selected-settings\" class=\"table table-striped\"",
+  align = c("l", "r", "l", "l"))
+```
+:::
+
+</details>
+
+Classification measures combine the correct and incorrect predictions across assessment groups. AUC and average precision are calculated within each group and then averaged, weighted by group size. This prevents different group-specific constant benchmark scores from creating artificial rankings. All 1,230 full-model inner fits passed their checks, and no selected outer fit required a fallback. **Country** grouping, nested model selection, and the extra probability measures are extensions of the class workflow.

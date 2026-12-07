@@ -1,0 +1,20 @@
+Model,No correctly predicted,Yes incorrectly predicted No,No incorrectly predicted Yes,Yes correctly predicted
+Healthcare access only,"4,555","1,140",559,914
+Same probability for everyone,"5,114","2,054",0,0
+Overall selection rule,"4,555","1,140",559,914
+Decision tree,"4,555","1,140",559,914
+Polynomial SVM,"4,555","1,140",559,914
+Linear SVM,"4,555","1,140",559,914
+Radial SVM,"4,555","1,140",559,914
+Boosting,"4,555","1,140",559,914
+Logistic regression,"4,555","1,140",559,914
+Ridge,"4,555","1,140",559,914
+Elastic net,"4,555","1,140",559,914
+Lasso,"4,555","1,140",559,914
+Random forest,"4,599","1,178",515,876
+LDA,"4,555","1,140",559,914
+Bagging,"4,630","1,211",484,843
+kNN,"4,785","1,517",329,537
+PCA logistic,"4,818","1,533",296,521
+QDA,"4,550","1,140",564,914
+Neural network,"4,577","1,160",537,894

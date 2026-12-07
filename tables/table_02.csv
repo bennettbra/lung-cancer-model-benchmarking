@@ -1,0 +1,9 @@
+Approach,Diagnoses found,Sensitivity (recall),False alarms,All records flagged
+Smoking priority with random ties,"1,170",81.6%,"20,078",60.2%
+"Full logistic model, original balance","1,173",81.8%,"20,187",60.5%
+Full logistic model without country,"1,155",80.5%,"20,172",60.4%
+Logistic model without direct smoking history,"1,161",81.0%,"25,910",76.7%
+"Logistic model, upsampling 1:1","1,178",82.1%,"20,764",62.2%
+"Logistic model, downsampling 1:1","1,148",80.1%,"20,360",60.9%
+"Logistic model, downsampling 4:1","1,166",81.3%,"20,223",60.6%
+"Logistic model, class weights","1,187",82.8%,"20,851",62.4%

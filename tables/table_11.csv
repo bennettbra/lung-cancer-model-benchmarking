@@ -1,0 +1,42 @@
+Model,Lesson,Parameters
+Logistic regression,13,Default settings
+Ridge,12/13,penalty=1
+Ridge,12/13,penalty=0.01
+Ridge,12/13,penalty=1e-04
+Lasso,12/13,penalty=1
+Lasso,12/13,penalty=0.01
+Lasso,12/13,penalty=1e-04
+Elastic net,12/13,penalty=1
+Elastic net,12/13,penalty=0.01
+Elastic net,12/13,penalty=1e-04
+LDA,14,Default settings
+QDA,14,Default settings
+PCA logistic,10/13 adaptation,components=2
+PCA logistic,10/13 adaptation,components=6
+Decision tree,15,cp=0.01; depth=3
+Decision tree,15,cp=0.01; depth=8
+Decision tree,15,cp=0.001; depth=3
+Decision tree,15,cp=0.001; depth=8
+Bagging,15,min_n=100
+Bagging,15,min_n=20
+Random forest,15,fraction=0.33; min_n=100
+Random forest,15,fraction=0.33; min_n=10
+Random forest,15,fraction=0.67; min_n=100
+Random forest,15,fraction=0.67; min_n=10
+Boosting,15,depth=1; rate=0.03
+Boosting,15,depth=1; rate=0.1
+Boosting,15,depth=3; rate=0.03
+Boosting,15,depth=3; rate=0.1
+Linear SVM,16,cost=0.01
+Linear SVM,16,cost=1
+Radial SVM,16,cost=0.1; sigma_multiplier=0.1
+Radial SVM,16,cost=0.1; sigma_multiplier=1
+Radial SVM,16,cost=1; sigma_multiplier=0.1
+Radial SVM,16,cost=1; sigma_multiplier=1
+Polynomial SVM,16 adaptation,cost=0.01
+Polynomial SVM,16 adaptation,cost=0.1
+Neural network,17,units=3; penalty=1
+Neural network,17,units=8; penalty=1
+kNN,18,neighbors=500
+kNN,18,neighbors=100
+kNN,18,neighbors=25
